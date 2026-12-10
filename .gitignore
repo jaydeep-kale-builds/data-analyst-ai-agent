@@ -1,0 +1,46 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Testing and linting cache
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Private datasets
+data/raw/
+data/processed/
+
+# Database files
+*.db
+*.duckdb
+*.sqlite
+*.sqlite3
+
+# Application logs
+logs/
+*.log
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Generated reports
+reports/
+
+# Operating system files
+.DS_Store
+Thumbs.db
