@@ -1,0 +1,9 @@
+Order_ID,Product,Category,Region,Sales,Profit,Status,Discount
+1001,Laptop,Electronics,West,50000,6000,Completed,
+1002,Mouse,Accessories,North,2500,500,Completed,
+1003,Keyboard,Accessories,,4500,900,Completed,
+1004,Monitor,Electronics,East,,3000,Completed,
+1004,Monitor,Electronics,East,,3000,Completed,
+1005,Chair,Furniture,West,14000,,Completed,
+1006,Desk,Furniture,North,16000,2500,Completed,
+1007,Laptop,Electronics,South,50000,6000,Completed,

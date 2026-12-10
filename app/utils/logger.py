@@ -1,26 +1,29 @@
 import logging
 import os
+import sys
+
 from pathlib import Path
+from threading import RLock
 from logging.handlers import RotatingFileHandler
 
 from dotenv import load_dotenv
 
 
-# Project root directory
+# ============================================================
+# LOGGING CONFIGURATION
+# ============================================================
+
 BASE_DIR = Path(__file__).resolve().parents[2]
 
-# Load environment variables
 load_dotenv(BASE_DIR / ".env")
 
-# Logging directory and file
 LOG_DIR = BASE_DIR / "logs"
 LOG_FILE = LOG_DIR / "app.log"
 
-# Create the logs directory if it does not exist
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-
-# Logging configuration
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+LOG_LEVEL = os.getenv(
+    "LOG_LEVEL",
+    "INFO"
+).strip().upper()
 
 MAX_LOG_SIZE = 5 * 1024 * 1024
 BACKUP_COUNT = 3
@@ -33,49 +36,130 @@ LOG_FORMAT = (
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
+# ============================================================
+# SHARED LOGGING STATE
+# ============================================================
+
+_HANDLER_LOCK = RLock()
+
+_SHARED_HANDLERS: tuple[
+    logging.Handler, ...
+] | None = None
+
+
+# ============================================================
+# LOG LEVEL VALIDATION
+# ============================================================
+
+def resolve_log_level(level: str) -> int:
+    """
+    Convert a logging level name into its numeric value.
+
+    Invalid logging levels fall back to INFO.
+    """
+
+    normalized_level = level.strip().upper()
+
+    resolved_level = getattr(
+        logging,
+        normalized_level,
+        None
+    )
+
+    if not isinstance(resolved_level, int):
+        return logging.INFO
+
+    return resolved_level
+
+
+# ============================================================
+# SHARED HANDLER INITIALIZATION
+# ============================================================
+
+def _get_shared_handlers() -> tuple[
+    logging.Handler, ...
+]:
+    """
+    Initialize logging handlers once per process.
+
+    All application loggers reuse the same handlers.
+    """
+
+    global _SHARED_HANDLERS
+
+    with _HANDLER_LOCK:
+
+        if _SHARED_HANDLERS is not None:
+            return _SHARED_HANDLERS
+
+        LOG_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        formatter = logging.Formatter(
+            fmt=LOG_FORMAT,
+            datefmt=DATE_FORMAT
+        )
+
+        # Console logs must use stderr.
+        console_handler = logging.StreamHandler(
+            sys.stderr
+        )
+
+        console_handler.setFormatter(formatter)
+
+        # A single rotating file handler per process.
+        file_handler = RotatingFileHandler(
+            filename=LOG_FILE,
+            maxBytes=MAX_LOG_SIZE,
+            backupCount=BACKUP_COUNT,
+            encoding="utf-8",
+            delay=True
+        )
+
+        file_handler.setFormatter(formatter)
+
+        _SHARED_HANDLERS = (
+            console_handler,
+            file_handler
+        )
+
+        return _SHARED_HANDLERS
+
+
+# ============================================================
+# PUBLIC LOGGER FACTORY
+# ============================================================
+
 def get_logger(name: str) -> logging.Logger:
     """
-    Create and return a configured application logger.
+    Return a configured application logger.
 
-    Args:
-        name: Name of the application module.
-
-    Returns:
-        A configured logging.Logger instance.
+    Features:
+        - Shared logging handlers
+        - Thread-safe initialization
+        - Duplicate handler prevention
+        - Automatic file rotation
+        - UTF-8 log file encoding
+        - Separate stdout and stderr streams
     """
 
-    logger = logging.getLogger(name)
+    with _HANDLER_LOCK:
 
-    # Prevent duplicate handlers
-    if logger.handlers:
+        logger = logging.getLogger(name)
+
+        logger.setLevel(
+            resolve_log_level(LOG_LEVEL)
+        )
+
+        logger.propagate = False
+
+        handlers = _get_shared_handlers()
+
+        for handler in handlers:
+
+            if handler not in logger.handlers:
+                logger.addHandler(handler)
+
         return logger
-
-    logger.setLevel(LOG_LEVEL)
-
-    formatter = logging.Formatter(
-        fmt=LOG_FORMAT,
-        datefmt=DATE_FORMAT
-    )
-
-    # Display logs in the terminal
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(formatter)
-
-    # Store logs in a rotating log file
-    file_handler = RotatingFileHandler(
-        filename=LOG_FILE,
-        maxBytes=MAX_LOG_SIZE,
-        backupCount=BACKUP_COUNT,
-        encoding="utf-8"
-    )
-
-    file_handler.setFormatter(formatter)
-
-    # Attach handlers
-    logger.addHandler(console_handler)
-    logger.addHandler(file_handler)
-
-    # Prevent duplicate logs from parent loggers
-    logger.propagate = False
-
-    return logger
