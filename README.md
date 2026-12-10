@@ -83,10 +83,44 @@ Install the project dependencies:
 
 ## Current Development Status
 
-Version 0.1.0 — Core Analytics Engine
+Version 0.1.1 — Core Analytics Engine
 
 Status: Under development.
+## Version 0.1.1 — Data Ingestion Engine
 
+### Implemented Features
+
+- Centralized logging with automatic file rotation.
+- CSV and XLSX dataset ingestion.
+- File existence, format and size validation.
+- Empty dataset detection.
+- Configurable CSV encoding.
+- Excel worksheet selection.
+- Structured exception handling.
+- Dataset metadata extraction.
+- Command-line application interface.
+- Configurable dataset preview.
+
+### Quality Assurance
+
+- 27 automated ingestion tests passed.
+- 100% test pass rate.
+- 96% ingestion code coverage.
+- Verified numerical accuracy on synthetic datasets.
+- Verified consistency between equivalent CSV and Excel datasets.
+
+### Usage
+
+```bash
+python main.py
+python main.py --file data/samples/sample_sales.csv
+python main.py --preview 3
+python main.py --help
+```
+
+### Upcoming Milestone
+
+Version 0.1.2 — Data Profiling Engine.
 ## Author
 
 Jaydeep Kale
