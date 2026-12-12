@@ -44,3 +44,4 @@ reports/
 # Operating system files
 .DS_Store
 Thumbs.db
+coverage.json
