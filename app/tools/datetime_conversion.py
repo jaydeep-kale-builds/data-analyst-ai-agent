@@ -135,7 +135,59 @@ ISO_DATETIME_PATTERN = re.compile(
     r")?"
 )
 
+def validate_literal_timezone_format(
+    date_format: str,
+) -> None:
+    """Reject timezone-bearing literals that may lose semantics.
 
+    Timezone information must be represented by the supported
+    %z directive rather than an unparsed timezone literal.
+    """
+
+    tokens = re.findall(r"%.|[^%]", date_format)
+
+    literal_format = "".join(
+        "\x00"
+        if token.startswith("%") and token != "%%"
+        else "%" if token == "%%"
+        else token
+        for token in tokens
+    )
+
+    named_timezone_pattern = (
+        r"(?<![A-Za-z])(?:UTC|GMT)(?![A-Za-z])"
+    )
+
+    if re.search(
+        named_timezone_pattern,
+        literal_format,
+        flags=re.IGNORECASE,
+    ):
+        raise DatetimeSafetyError(
+            "Literal timezone names are unsupported. "
+            "Use the %z directive."
+        )
+
+    has_time = any(
+        directive in tokens
+        for directive in ("%H", "%M", "%S")
+    )
+
+    if not has_time:
+        return
+
+    timezone_suffix_pattern = (
+        r"(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})$"
+    )
+
+    if re.search(
+        timezone_suffix_pattern,
+        literal_format,
+    ):
+        raise DatetimeSafetyError(
+            "Literal timezone offsets are unsupported. "
+            "Use the %z directive."
+        )
 # ---------------------------------------------------------
 # Explicit datetime format validation
 # ---------------------------------------------------------
@@ -272,7 +324,7 @@ def validate_datetime_format(
 
     pattern = re.compile("".join(parts))
 
-    return CompiledDatetimeFormat(
+    compiled = CompiledDatetimeFormat(
         source_format=date_format,
         pattern=pattern,
         directives=tuple(directives),
@@ -280,6 +332,13 @@ def validate_datetime_format(
         has_fraction="f" in directive_set,
         has_timezone="z" in directive_set,
     )
+    validate_fraction_layout(compiled)
+
+    validate_literal_timezone_format(
+        compiled.source_format
+    )
+
+    return compiled
 
 # ---------------------------------------------------------
 # Strict datetime text parsing
@@ -381,13 +440,13 @@ def parse_timezone_offset(
     if offset is None:
         return None
 
-    if offset == "Z":
-        return timezone.utc
-
     if type(offset) is not str:
         raise DatetimeSafetyError(
             "Timezone offset must be a string."
         )
+
+    if offset == "Z":
+        return timezone.utc
 
     match = re.fullmatch(
         r"(?P<sign>[+-])"
@@ -609,9 +668,6 @@ def parse_datetime_text(
     """Parse datetime text without automatic format inference."""
 
     compiled = validate_datetime_format(date_format)
-
-    if compiled is not None:
-        validate_fraction_layout(compiled)
 
     if type(value) is not str:
         raise DatetimeSafetyError(
