@@ -2887,3 +2887,541 @@ def validate_datetime_round_trip(
         raise DatetimeSafetyError(
             "Datetime round-trip storage tick mismatch."
         )
+
+
+def validate_datetime_plan_metadata(
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Validate datetime plan types and metadata.
+
+    This function verifies structural metadata only.
+    Source observations, counts, positional evidence,
+    and mathematical correctness are validated separately.
+    """
+
+    if type(analysis) is not DatetimeColumnAnalysis:
+        raise DatetimeSafetyError(
+            "Expected a DatetimeColumnAnalysis instance."
+        )
+
+    if type(plan) is not DatetimeStoragePlan:
+        raise DatetimeSafetyError(
+            "Expected a DatetimeStoragePlan instance."
+        )
+
+    if (
+        type(analysis.column) is not str
+        or not analysis.column.strip()
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime analysis column."
+        )
+
+    if (
+        type(plan.column) is not str
+        or not plan.column.strip()
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime storage plan column."
+        )
+
+    if plan.column != analysis.column:
+        raise DatetimeSafetyError(
+            "Datetime plan column mismatch."
+        )
+
+    if (
+        type(analysis.source_dtype) is not str
+        or not analysis.source_dtype.strip()
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime analysis source dtype."
+        )
+
+    if (
+        type(analysis.errors) is not str
+        or analysis.errors not in ("raise", "coerce")
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime analysis error policy."
+        )
+
+    validate_datetime_format(
+        analysis.date_format
+    )
+
+    if type(analysis.utc) is not bool:
+        raise DatetimeSafetyError(
+            "Datetime analysis UTC flag must be Boolean."
+        )
+
+    if type(plan.utc) is not bool:
+        raise DatetimeSafetyError(
+            "Datetime plan UTC flag must be Boolean."
+        )
+
+    if plan.utc != analysis.utc:
+        raise DatetimeSafetyError(
+            "Datetime plan UTC configuration mismatch."
+        )
+
+    validate_datetime_storage_context(
+        plan.target_unit,
+        plan.timezone_offset_minutes,
+    )
+
+    if (
+        plan.utc
+        and plan.timezone_offset_minutes != 0
+    ):
+        raise DatetimeSafetyError(
+            "UTC normalization requires a zero "
+            "timezone offset."
+        )
+
+
+def validate_datetime_count(
+    name: str,
+    value: object,
+    *,
+    positive: bool = False,
+) -> None:
+    """Validate a native integer datetime observation count."""
+
+    if type(value) is not int:
+        raise DatetimeSafetyError(
+            f"{name} must be a native Python integer."
+        )
+
+    if value < 0:
+        raise DatetimeSafetyError(
+            f"{name} must not be negative."
+        )
+
+    if positive and value == 0:
+        raise DatetimeSafetyError(
+            f"{name} must be positive."
+        )
+
+
+def validate_datetime_plan_counts(
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Validate observation conservation and count consistency.
+
+    This function validates count evidence without trusting
+    computed dataclass properties or rebuilding the plan.
+    """
+
+    validate_datetime_plan_metadata(
+        analysis,
+        plan,
+    )
+
+    shared_fields = (
+        "total_count",
+        "valid_count",
+        "original_missing_count",
+        "invalid_count",
+    )
+
+    semantic_fields = (
+        "date_count",
+        "datetime_count",
+        "naive_count",
+        "aware_count",
+    )
+
+    positive_fields = (
+        "total_count",
+        "valid_count",
+    )
+
+    for field in shared_fields + semantic_fields:
+
+        validate_datetime_count(
+            f"Analysis {field}",
+            getattr(analysis, field),
+            positive=field in positive_fields,
+        )
+
+    for field in shared_fields:
+
+        validate_datetime_count(
+            f"Plan {field}",
+            getattr(plan, field),
+            positive=field in positive_fields,
+        )
+
+    if analysis.total_count != (
+        analysis.valid_count
+        + analysis.original_missing_count
+        + analysis.invalid_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime analysis observation "
+            "conservation mismatch."
+        )
+
+    if plan.total_count != (
+        plan.valid_count
+        + plan.original_missing_count
+        + plan.invalid_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime plan observation "
+            "conservation mismatch."
+        )
+
+    if analysis.valid_count != (
+        analysis.date_count
+        + analysis.datetime_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime semantic count mismatch."
+        )
+
+    if analysis.valid_count != (
+        analysis.naive_count
+        + analysis.aware_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime timezone count mismatch."
+        )
+
+    if (
+        analysis.errors == "raise"
+        and (
+            analysis.invalid_count != 0
+            or plan.invalid_count != 0
+        )
+    ):
+        raise DatetimeSafetyError(
+            "Raise policy prohibits invalid "
+            "datetime observations."
+        )
+
+    for field in shared_fields:
+
+        if getattr(analysis, field) != getattr(plan, field):
+            raise DatetimeSafetyError(
+                f"Datetime plan count mismatch: {field}."
+            )
+
+
+def validate_datetime_positions(
+    name: str,
+    positions: object,
+    *,
+    total_count: int,
+    expected_count: int,
+) -> None:
+    """Validate a strictly increasing tuple of row positions."""
+
+    validate_datetime_count(
+        "Total count",
+        total_count,
+        positive=True,
+    )
+
+    validate_datetime_count(
+        "Expected position count",
+        expected_count,
+    )
+
+    if expected_count > total_count:
+        raise DatetimeSafetyError(
+            f"{name} expected count exceeds total count."
+        )
+
+    if type(positions) is not tuple:
+        raise DatetimeSafetyError(
+            f"{name} must be a tuple."
+        )
+
+    if len(positions) != expected_count:
+        raise DatetimeSafetyError(
+            f"{name} count mismatch."
+        )
+
+    previous_position = -1
+
+    for position in positions:
+
+        if type(position) is not int:
+            raise DatetimeSafetyError(
+                f"{name} must contain native Python integers."
+            )
+
+        if not 0 <= position < total_count:
+            raise DatetimeSafetyError(
+                f"{name} contains an out-of-bounds position."
+            )
+
+        if position <= previous_position:
+            raise DatetimeSafetyError(
+                f"{name} must be strictly increasing "
+                "and contain no duplicates."
+            )
+
+        previous_position = position
+
+
+def validate_datetime_plan_positions(
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Validate positional evidence against parsed observations.
+
+    This function checks internal structural consistency.
+    It does not independently reparse the original DataFrame
+    or validate mathematical storage tick correctness.
+    """
+
+    validate_datetime_plan_counts(
+        analysis,
+        plan,
+    )
+
+    total_count = analysis.total_count
+
+    expected_missing_count = (
+        analysis.original_missing_count
+        + analysis.invalid_count
+    )
+
+    validate_datetime_positions(
+        "Analysis coerced positions",
+        analysis.coerced_positions,
+        total_count=total_count,
+        expected_count=analysis.invalid_count,
+    )
+
+    validate_datetime_positions(
+        "Plan missing positions",
+        plan.missing_positions,
+        total_count=total_count,
+        expected_count=expected_missing_count,
+    )
+
+    validate_datetime_positions(
+        "Plan coerced positions",
+        plan.coerced_positions,
+        total_count=total_count,
+        expected_count=plan.invalid_count,
+    )
+
+    if plan.coerced_positions != analysis.coerced_positions:
+        raise DatetimeSafetyError(
+            "Datetime coerced position evidence mismatch."
+        )
+
+    missing_positions = set(plan.missing_positions)
+
+    if not all(
+        position in missing_positions
+        for position in plan.coerced_positions
+    ):
+        raise DatetimeSafetyError(
+            "Coerced positions must also be missing."
+        )
+
+    if type(analysis.parsed_values) is not tuple:
+        raise DatetimeSafetyError(
+            "Parsed datetime observations must be a tuple."
+        )
+
+    if len(analysis.parsed_values) != total_count:
+        raise DatetimeSafetyError(
+            "Parsed datetime observation length mismatch."
+        )
+
+    observed_missing_positions = []
+
+    for position, parsed in enumerate(
+        analysis.parsed_values
+    ):
+
+        if type(parsed) is not ParsedDatetimeValue:
+            raise DatetimeSafetyError(
+                f"Invalid parsed datetime observation "
+                f"at position {position}."
+            )
+
+        if (
+            type(parsed.kind) is not str
+            or parsed.kind not in (
+                "missing",
+                "date",
+                "datetime",
+            )
+        ):
+            raise DatetimeSafetyError(
+                f"Invalid parsed datetime kind "
+                f"at position {position}."
+            )
+
+        if parsed.kind == "missing":
+
+            if parsed.value is not None:
+                raise DatetimeSafetyError(
+                    f"Missing datetime observation contains "
+                    f"a value at position {position}."
+                )
+
+            observed_missing_positions.append(position)
+
+        elif type(parsed.value) is not pd.Timestamp:
+            raise DatetimeSafetyError(
+                f"Valid datetime observation must contain "
+                f"a Timestamp at position {position}."
+            )
+
+    if (
+        tuple(observed_missing_positions)
+        != plan.missing_positions
+    ):
+        raise DatetimeSafetyError(
+            "Datetime missing position evidence mismatch."
+        )
+
+
+def validate_datetime_tick_structure(
+    tick: object,
+    *,
+    is_missing: bool,
+) -> None:
+    """Validate a datetime tick's integer and sentinel structure.
+
+    Calendar bounds, resolution feasibility, timezone
+    arithmetic and epoch correctness are intentionally
+    excluded from this structural validation.
+    """
+
+    if type(is_missing) is not bool:
+        raise DatetimeSafetyError(
+            "Expected missing status must be a Boolean."
+        )
+
+    if type(tick) is not int:
+        raise DatetimeSafetyError(
+            "Datetime storage tick must be "
+            "a native Python integer."
+        )
+
+    if is_missing:
+
+        if tick != DATETIME_NAT_TICK:
+            raise DatetimeSafetyError(
+                "Missing datetime observation must "
+                "contain the NaT sentinel."
+            )
+
+        return
+
+    if tick == DATETIME_NAT_TICK:
+        raise DatetimeSafetyError(
+            "Nonmissing datetime observation must "
+            "not contain the NaT sentinel."
+        )
+
+    if not (
+        DATETIME_MIN_VALID_TICK
+        <= tick
+        <= DATETIME_MAX_VALID_TICK
+    ):
+        raise DatetimeSafetyError(
+            "Datetime storage tick exceeds "
+            "the valid signed int64 range."
+        )
+
+
+def validate_datetime_plan_ticks(
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Validate storage tick structure and NaT placement.
+
+    Positional validation is mandatory before inspecting
+    the integer storage payload.
+
+    This function does not establish that a valid integer
+    tick represents the correct source datetime.
+    """
+
+    validate_datetime_plan_positions(
+        analysis,
+        plan,
+    )
+
+    ticks = plan.storage_ticks
+
+    if type(ticks) is not tuple:
+        raise DatetimeSafetyError(
+            "Datetime storage ticks must be a tuple."
+        )
+
+    if len(ticks) != analysis.total_count:
+        raise DatetimeSafetyError(
+            "Datetime storage tick length mismatch."
+        )
+
+    missing_iterator = iter(plan.missing_positions)
+
+    next_missing_position = next(
+        missing_iterator,
+        None,
+    )
+
+    for position, tick in enumerate(ticks):
+
+        is_missing = (
+            position == next_missing_position
+        )
+
+        try:
+
+            validate_datetime_tick_structure(
+                tick,
+                is_missing=is_missing,
+            )
+
+        except DatetimeSafetyError as exc:
+
+            raise DatetimeSafetyError(
+                f"Invalid datetime storage tick "
+                f"at position {position}: {exc}"
+            ) from exc
+
+        if is_missing:
+
+            next_missing_position = next(
+                missing_iterator,
+                None,
+            )
+
+
+def validate_datetime_plan_structure(
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Validate the internal structure of datetime evidence.
+
+    Validates object metadata, observation counts,
+    positional evidence, storage tick types, integer
+    bounds and NaT sentinel placement.
+
+    Successful validation returns None.
+
+    Structural validation does not establish equivalence
+    to the original source observations, exact epoch
+    correctness, calendar feasibility or optimal
+    storage resolution.
+    """
+
+    validate_datetime_plan_ticks(
+        analysis,
+        plan,
+    )
