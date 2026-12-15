@@ -1325,3 +1325,377 @@ def parse_datetime_scalar(
         "Unsupported datetime scalar type: "
         f"{type(value).__name__}."
     )
+
+
+# ============================================================
+# Datetime column feasibility analysis
+# ============================================================
+
+
+@dataclass(frozen=True, slots=True)
+class DatetimeColumnAnalysis:
+    """Immutable evidence describing datetime column feasibility.
+
+    Parsed observations remain in their original row order.
+
+    This object describes conversion feasibility without
+    modifying the source DataFrame or materializing a
+    converted datetime column.
+    """
+
+    column: str
+    source_dtype: str
+    date_format: str | None
+    errors: DatetimeErrorPolicy
+    utc: bool
+
+    parsed_values: tuple[ParsedDatetimeValue, ...]
+    coerced_positions: tuple[int, ...]
+
+    total_count: int
+    original_missing_count: int
+    valid_count: int
+    invalid_count: int
+
+    date_count: int
+    datetime_count: int
+
+    naive_count: int
+    aware_count: int
+
+    timezone_offsets: tuple[int, ...]
+
+    @property
+    def projected_missing_count(self) -> int:
+        """Return the expected missing count after conversion."""
+
+        return (
+            self.original_missing_count
+            + self.invalid_count
+        )
+
+    @property
+    def non_missing_count(self) -> int:
+        """Return the number of originally observed values."""
+
+        return (
+            self.total_count
+            - self.original_missing_count
+        )
+
+    @property
+    def conversion_percentage(self) -> float:
+        """Return success percentage among observed values."""
+
+        if self.non_missing_count == 0:
+            return 0.0
+
+        return (
+            self.valid_count
+            / self.non_missing_count
+            * 100.0
+        )
+
+
+def validate_datetime_column(
+    df: pd.DataFrame,
+    column: str,
+    *,
+    date_format: str | None = None,
+    errors: DatetimeErrorPolicy = "raise",
+    utc: bool = False,
+) -> pd.Series:
+    """Validate datetime column conversion configuration.
+
+    Return the selected Series without modifying the source
+    DataFrame or converting any observations.
+
+    Configuration violations are hard safety errors and
+    cannot be suppressed through the coercion policy.
+    """
+
+    if not isinstance(df, pd.DataFrame):
+        raise DatetimeSafetyError(
+            "Datetime conversion requires a pandas DataFrame."
+        )
+
+    if df.empty:
+        raise DatetimeSafetyError(
+            "Datetime conversion requires a non-empty DataFrame."
+        )
+
+    if isinstance(df.columns, pd.MultiIndex):
+        raise DatetimeSafetyError(
+            "MultiIndex columns are unsupported."
+        )
+
+    if not df.columns.is_unique:
+        raise DatetimeSafetyError(
+            "Duplicate DataFrame column names are unsupported."
+        )
+
+    if any(
+        type(name) is not str
+        for name in df.columns
+    ):
+        raise DatetimeSafetyError(
+            "DataFrame column names must be strings."
+        )
+
+    if type(column) is not str:
+        raise DatetimeSafetyError(
+            "Target column name must be a string."
+        )
+
+    if not column.strip():
+        raise DatetimeSafetyError(
+            "Target column name cannot be blank."
+        )
+
+    if column not in df.columns:
+        raise DatetimeSafetyError(
+            f"Target column does not exist: {column!r}."
+        )
+
+    if type(errors) is not str:
+        raise DatetimeSafetyError(
+            "Datetime error policy must be a string."
+        )
+
+    if errors not in ("raise", "coerce"):
+        raise DatetimeSafetyError(
+            "Datetime error policy must be raise or coerce."
+        )
+
+    if type(utc) is not bool:
+        raise DatetimeSafetyError(
+            "UTC configuration must be a Boolean."
+        )
+
+    validate_datetime_format(date_format)
+
+    series = df[column]
+
+    if not isinstance(series, pd.Series):
+        raise DatetimeSafetyError(
+            "Target column must resolve to a pandas Series."
+        )
+
+    return series
+
+
+def validate_datetime_timezone_compatibility(
+    *,
+    naive_count: int,
+    aware_count: int,
+    timezone_offsets: tuple[int, ...],
+    utc: bool,
+) -> None:
+    """Validate timezone compatibility for parsed observations."""
+
+    if naive_count > 0 and aware_count > 0:
+        raise DatetimeSafetyError(
+            "Mixed timezone-naive and timezone-aware "
+            "observations are unsupported."
+        )
+
+    if utc and naive_count > 0:
+        raise DatetimeSafetyError(
+            "UTC normalization requires timezone-aware "
+            "observations. Implicit timezone localization "
+            "is unsupported."
+        )
+
+    if not utc and len(timezone_offsets) > 1:
+        raise DatetimeSafetyError(
+            "Different timezone offsets require utc=True."
+        )
+
+
+def analyze_datetime_column(
+    df: pd.DataFrame,
+    column: str,
+    *,
+    date_format: str | None = None,
+    errors: DatetimeErrorPolicy = "raise",
+    utc: bool = False,
+) -> DatetimeColumnAnalysis:
+    """Analyze datetime conversion feasibility without mutation.
+
+    Only ordinary parsing failures may be coerced.
+
+    Hard safety violations always terminate analysis,
+    regardless of the requested error policy.
+    """
+
+    series = validate_datetime_column(
+        df,
+        column,
+        date_format=date_format,
+        errors=errors,
+        utc=utc,
+    )
+
+    parsed_values: list[ParsedDatetimeValue] = []
+    coerced_positions: list[int] = []
+
+    original_missing_count = 0
+    valid_count = 0
+    invalid_count = 0
+
+    date_count = 0
+    datetime_count = 0
+
+    naive_count = 0
+    aware_count = 0
+
+    timezone_offsets: set[int] = set()
+
+    total_count = len(series)
+    source_dtype = str(series.dtype)
+
+    for position, value in enumerate(series):
+
+        try:
+            parsed = parse_datetime_scalar(
+                value,
+                date_format=date_format,
+            )
+
+        except DatetimeParsingError as exc:
+
+            if errors == "raise":
+                raise DatetimeParsingError(
+                    f"Column {column!r}, row position "
+                    f"{position}: datetime parsing failed."
+                ) from exc
+
+            invalid_count += 1
+            coerced_positions.append(position)
+
+            parsed_values.append(
+                ParsedDatetimeValue("missing", None)
+            )
+
+            continue
+
+        except DatetimeSafetyError as exc:
+            raise DatetimeSafetyError(
+                f"Column {column!r}, row position "
+                f"{position}: {exc}"
+            ) from exc
+
+        if type(parsed) is not ParsedDatetimeValue:
+            raise DatetimeSafetyError(
+                "Unexpected datetime parser result."
+            )
+
+        if parsed.kind == "missing":
+
+            if parsed.value is not None:
+                raise DatetimeSafetyError(
+                    "Missing datetime result contains a value."
+                )
+
+            original_missing_count += 1
+            parsed_values.append(parsed)
+
+            continue
+
+        if parsed.kind not in ("date", "datetime"):
+            raise DatetimeSafetyError(
+                "Unsupported parsed datetime classification."
+            )
+
+        if type(parsed.value) is not pd.Timestamp:
+            raise DatetimeSafetyError(
+                "Valid datetime result must contain "
+                "a pandas Timestamp."
+            )
+
+        _, offset_minutes = (
+            native_datetime_epoch_nanoseconds(
+                parsed.value
+            )
+        )
+
+        if parsed.kind == "date":
+            date_count += 1
+        else:
+            datetime_count += 1
+
+        if offset_minutes is None:
+            naive_count += 1
+        else:
+            aware_count += 1
+            timezone_offsets.add(offset_minutes)
+
+        valid_count += 1
+        parsed_values.append(parsed)
+
+    if original_missing_count == total_count:
+        raise DatetimeSafetyError(
+            "Datetime column contains only missing values."
+        )
+
+    if valid_count == 0:
+        raise DatetimeSafetyError(
+            "Datetime column contains no valid observations."
+        )
+
+    if total_count != (
+        original_missing_count
+        + valid_count
+        + invalid_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime observation conservation failed."
+        )
+
+    if len(parsed_values) != total_count:
+        raise DatetimeSafetyError(
+            "Parsed observation count mismatch."
+        )
+
+    if len(coerced_positions) != invalid_count:
+        raise DatetimeSafetyError(
+            "Coerced observation count mismatch."
+        )
+
+    if valid_count != date_count + datetime_count:
+        raise DatetimeSafetyError(
+            "Temporal classification conservation failed."
+        )
+
+    if valid_count != naive_count + aware_count:
+        raise DatetimeSafetyError(
+            "Timezone classification conservation failed."
+        )
+
+    distinct_offsets = tuple(sorted(timezone_offsets))
+
+    validate_datetime_timezone_compatibility(
+        naive_count=naive_count,
+        aware_count=aware_count,
+        timezone_offsets=distinct_offsets,
+        utc=utc,
+    )
+
+    return DatetimeColumnAnalysis(
+        column=column,
+        source_dtype=source_dtype,
+        date_format=date_format,
+        errors=errors,
+        utc=utc,
+        parsed_values=tuple(parsed_values),
+        coerced_positions=tuple(coerced_positions),
+        total_count=total_count,
+        original_missing_count=original_missing_count,
+        valid_count=valid_count,
+        invalid_count=invalid_count,
+        date_count=date_count,
+        datetime_count=datetime_count,
+        naive_count=naive_count,
+        aware_count=aware_count,
+        timezone_offsets=distinct_offsets,
+    )
