@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 import pandas as pd
@@ -1699,3 +1699,1191 @@ def analyze_datetime_column(
         aware_count=aware_count,
         timezone_offsets=distinct_offsets,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class DatetimeStoragePlan:
+    """Immutable evidence for exact datetime column storage.
+
+    Storage ticks represent epoch offsets in the selected unit.
+
+    For timezone-aware observations, ticks represent absolute
+    UTC instants. Timezone metadata determines the displayed
+    local wall-clock values.
+
+    Missing observations use the reserved signed int64 NaT tick.
+
+    This model describes a proposed storage plan. Independent
+    validation is required before datetime materialization.
+    """
+
+    column: str
+    target_unit: DatetimeStorageUnit
+    timezone_offset_minutes: int | None
+    utc: bool
+
+    storage_ticks: tuple[int, ...]
+    missing_positions: tuple[int, ...]
+    coerced_positions: tuple[int, ...]
+
+    total_count: int
+    valid_count: int
+    original_missing_count: int
+    invalid_count: int
+
+    @property
+    def target_dtype(self) -> str:
+        """Return the expected pandas dtype representation."""
+
+        offset = self.timezone_offset_minutes
+
+        if offset is None:
+            return f"datetime64[{self.target_unit}]"
+
+        if offset == 0:
+            return f"datetime64[{self.target_unit}, UTC]"
+
+        sign = "+" if offset > 0 else "-"
+
+        hours, minutes = divmod(abs(offset), 60)
+
+        timezone_name = (
+            f"UTC{sign}{hours:02d}:{minutes:02d}"
+        )
+
+        return (
+            f"datetime64[{self.target_unit}, "
+            f"{timezone_name}]"
+        )
+
+    @property
+    def missing_count(self) -> int:
+        """Return the projected number of missing observations."""
+
+        return (
+            self.original_missing_count
+            + self.invalid_count
+        )
+
+    @property
+    def is_timezone_aware(self) -> bool:
+        """Return whether timezone metadata is present."""
+
+        return self.timezone_offset_minutes is not None
+
+    @property
+    def is_utc(self) -> bool:
+        """Return whether the output timezone has zero offset."""
+
+        return self.timezone_offset_minutes == 0
+
+
+# ==========================================================
+# EXACT DATETIME STORAGE FEASIBILITY
+# ==========================================================
+
+
+DATETIME_NAT_TICK = -(2 ** 63)
+
+DATETIME_MIN_VALID_TICK = DATETIME_NAT_TICK + 1
+
+DATETIME_MAX_VALID_TICK = (2 ** 63) - 1
+
+
+DATETIME_STORAGE_FACTORS = (
+    ("s", 1_000_000_000),
+    ("ms", 1_000_000),
+    ("us", 1_000),
+    ("ns", 1),
+)
+
+
+def validate_storage_unit(
+    unit: object,
+) -> int:
+    """Validate a storage unit and return nanoseconds per tick."""
+
+    if type(unit) is not str:
+        raise DatetimeSafetyError(
+            "Datetime storage unit must be a string."
+        )
+
+    for supported_unit, factor in DATETIME_STORAGE_FACTORS:
+
+        if unit == supported_unit:
+            return factor
+
+    raise DatetimeSafetyError(
+        f"Unsupported datetime storage unit: {unit!r}."
+    )
+
+
+def validate_epoch_nanoseconds(
+    epoch_nanoseconds: object,
+) -> None:
+    """Validate exact epoch evidence and supported calendar range."""
+
+    if type(epoch_nanoseconds) is not int:
+        raise DatetimeSafetyError(
+            "Datetime epoch must be a native Python integer."
+        )
+
+    # Reuse the existing verified scalar selector to enforce
+    # the supported calendar and scalar storage boundaries.
+    select_exact_datetime_unit(epoch_nanoseconds)
+
+
+def calculate_exact_storage_ticks(
+    epoch_nanoseconds: int,
+    unit: DatetimeStorageUnit,
+) -> int | None:
+    """Return exact storage ticks or None if the unit is infeasible."""
+
+    validate_epoch_nanoseconds(epoch_nanoseconds)
+
+    factor = validate_storage_unit(unit)
+
+    ticks, remainder = divmod(
+        epoch_nanoseconds,
+        factor,
+    )
+
+    if remainder != 0:
+        return None
+
+    if not (
+        DATETIME_MIN_VALID_TICK
+        <= ticks
+        <= DATETIME_MAX_VALID_TICK
+    ):
+        return None
+
+    return ticks
+
+
+def get_feasible_storage_units(
+    epoch_nanoseconds: int,
+) -> tuple[DatetimeStorageUnit, ...]:
+    """Return feasible storage units from coarsest to finest."""
+
+    validate_epoch_nanoseconds(epoch_nanoseconds)
+
+    feasible = []
+
+    for unit, factor in DATETIME_STORAGE_FACTORS:
+
+        ticks, remainder = divmod(
+            epoch_nanoseconds,
+            factor,
+        )
+
+        if remainder != 0:
+            continue
+
+        if not (
+            DATETIME_MIN_VALID_TICK
+            <= ticks
+            <= DATETIME_MAX_VALID_TICK
+        ):
+            continue
+
+        feasible.append(unit)
+
+    return tuple(feasible)
+
+
+# ==========================================================
+# COMMON DATETIME STORAGE RESOLUTION
+# ==========================================================
+
+
+def get_common_storage_units(
+    epochs: tuple[int, ...],
+) -> tuple[DatetimeStorageUnit, ...]:
+    """Return exact storage units shared by all valid epochs.
+
+    Every epoch must be a validated native Python integer.
+
+    Missing observations must be excluded by the caller.
+
+    Results are ordered from coarsest to finest resolution.
+    An empty result indicates incompatible storage requirements.
+    """
+
+    if type(epochs) is not tuple:
+        raise DatetimeSafetyError(
+            "Datetime epoch evidence must be a tuple."
+        )
+
+    if not epochs:
+        raise DatetimeSafetyError(
+            "At least one valid datetime epoch is required."
+        )
+
+    candidates = {
+        unit
+        for unit, _ in DATETIME_STORAGE_FACTORS
+    }
+
+    for position, epoch in enumerate(epochs):
+
+        try:
+            feasible = get_feasible_storage_units(epoch)
+
+        except DatetimeSafetyError as exc:
+            raise DatetimeSafetyError(
+                f"Invalid datetime epoch evidence "
+                f"at position {position}."
+            ) from exc
+
+        candidates.intersection_update(feasible)
+
+    return tuple(
+        unit
+        for unit, _ in DATETIME_STORAGE_FACTORS
+        if unit in candidates
+    )
+
+
+def select_common_datetime_unit(
+    epochs: tuple[int, ...],
+) -> DatetimeStorageUnit:
+    """Select the coarsest exact common datetime resolution."""
+
+    common_units = get_common_storage_units(epochs)
+
+    if not common_units:
+        raise DatetimeSafetyError(
+            "No exact common datetime storage resolution exists."
+        )
+
+    return common_units[0]
+
+
+# ==========================================================
+# TIMEZONE-AWARE DATETIME STORAGE PLANNING
+# ==========================================================
+
+
+def resolve_datetime_target_timezone(
+    *,
+    naive_count: int,
+    aware_count: int,
+    timezone_offsets: tuple[int, ...],
+    utc: bool,
+) -> int | None:
+    """Resolve the target timezone using validated evidence."""
+
+    if type(utc) is not bool:
+        raise DatetimeSafetyError(
+            "UTC policy must be a native boolean."
+        )
+
+    for count in (naive_count, aware_count):
+
+        if type(count) is not int or count < 0:
+            raise DatetimeSafetyError(
+                "Invalid datetime timezone count."
+            )
+
+    if naive_count + aware_count == 0:
+        raise DatetimeSafetyError(
+            "No valid timezone evidence exists."
+        )
+
+    if type(timezone_offsets) is not tuple:
+        raise DatetimeSafetyError(
+            "Timezone offsets must be a tuple."
+        )
+
+    for offset in timezone_offsets:
+
+        if type(offset) is not int:
+            raise DatetimeSafetyError(
+                "Timezone offset must be a native integer."
+            )
+
+        if not -1439 <= offset <= 1439:
+            raise DatetimeSafetyError(
+                "Timezone offset is outside the supported range."
+            )
+
+    if timezone_offsets != tuple(
+        sorted(set(timezone_offsets))
+    ):
+        raise DatetimeSafetyError(
+            "Timezone offsets must be sorted and unique."
+        )
+
+    if bool(aware_count) != bool(timezone_offsets):
+        raise DatetimeSafetyError(
+            "Timezone offset evidence is inconsistent."
+        )
+
+    if len(timezone_offsets) > aware_count:
+        raise DatetimeSafetyError(
+            "Timezone offset count exceeds aware observations."
+        )
+
+    validate_datetime_timezone_compatibility(
+        naive_count=naive_count,
+        aware_count=aware_count,
+        timezone_offsets=timezone_offsets,
+        utc=utc,
+    )
+
+    if naive_count:
+        return None
+
+    if utc:
+        return 0
+
+    return timezone_offsets[0]
+
+
+def extract_datetime_storage_evidence(
+    analysis: DatetimeColumnAnalysis,
+) -> tuple[
+    tuple[int | None, ...],
+    tuple[int, ...],
+    int | None,
+]:
+    """Extract positional epochs and verify analysis evidence."""
+
+    if type(analysis) is not DatetimeColumnAnalysis:
+        raise DatetimeSafetyError(
+            "Invalid datetime column analysis."
+        )
+
+    if (
+        type(analysis.column) is not str
+        or not analysis.column.strip()
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime analysis column."
+        )
+
+    if (
+        type(analysis.source_dtype) is not str
+        or not analysis.source_dtype.strip()
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime source dtype evidence."
+        )
+
+    if (
+        type(analysis.errors) is not str
+        or analysis.errors not in ("raise", "coerce")
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime error policy."
+        )
+
+    validate_datetime_format(analysis.date_format)
+
+    count_fields = (
+        analysis.total_count,
+        analysis.valid_count,
+        analysis.original_missing_count,
+        analysis.invalid_count,
+        analysis.date_count,
+        analysis.datetime_count,
+        analysis.naive_count,
+        analysis.aware_count,
+    )
+
+    if any(
+        type(count) is not int or count < 0
+        for count in count_fields
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime analysis counts."
+        )
+
+    if (
+        analysis.total_count == 0
+        or analysis.valid_count == 0
+    ):
+        raise DatetimeSafetyError(
+            "Datetime analysis contains no valid observations."
+        )
+
+    if type(analysis.parsed_values) is not tuple:
+        raise DatetimeSafetyError(
+            "Parsed datetime evidence must be a tuple."
+        )
+
+    if len(analysis.parsed_values) != analysis.total_count:
+        raise DatetimeSafetyError(
+            "Parsed datetime evidence length mismatch."
+        )
+
+    if type(analysis.coerced_positions) is not tuple:
+        raise DatetimeSafetyError(
+            "Coerced positions must be a tuple."
+        )
+
+    for position in analysis.coerced_positions:
+
+        if (
+            type(position) is not int
+            or not 0 <= position < analysis.total_count
+        ):
+            raise DatetimeSafetyError(
+                "Invalid coerced datetime position."
+            )
+
+    if analysis.coerced_positions != tuple(
+        sorted(set(analysis.coerced_positions))
+    ):
+        raise DatetimeSafetyError(
+            "Coerced positions must be sorted and unique."
+        )
+
+    if (
+        analysis.errors == "raise"
+        and analysis.coerced_positions
+    ):
+        raise DatetimeSafetyError(
+            "Raise policy cannot contain coerced observations."
+        )
+
+    epochs = []
+    missing_positions = []
+    offsets = set()
+
+    date_count = 0
+    datetime_count = 0
+    naive_count = 0
+    aware_count = 0
+
+    for position, parsed in enumerate(
+        analysis.parsed_values
+    ):
+
+        if type(parsed) is not ParsedDatetimeValue:
+            raise DatetimeSafetyError(
+                f"Invalid parsed evidence at position {position}."
+            )
+
+        if type(parsed.kind) is not str:
+            raise DatetimeSafetyError(
+                f"Invalid datetime kind at position {position}."
+            )
+
+        if parsed.kind == "missing":
+
+            if parsed.value is not None:
+                raise DatetimeSafetyError(
+                    f"Invalid missing evidence at position {position}."
+                )
+
+            epochs.append(None)
+            missing_positions.append(position)
+            continue
+
+        if parsed.kind not in ("date", "datetime"):
+            raise DatetimeSafetyError(
+                f"Unsupported datetime kind at position {position}."
+            )
+
+        if type(parsed.value) is not pd.Timestamp:
+            raise DatetimeSafetyError(
+                f"Invalid timestamp at position {position}."
+            )
+
+        epoch, offset = native_datetime_epoch_nanoseconds(
+            parsed.value
+        )
+
+        validate_epoch_nanoseconds(epoch)
+
+        if parsed.kind == "date":
+
+            if (
+                offset is not None
+                or parsed.value.hour != 0
+                or parsed.value.minute != 0
+                or parsed.value.second != 0
+                or parsed.value.microsecond != 0
+                or parsed.value.nanosecond != 0
+            ):
+                raise DatetimeSafetyError(
+                    "Date-only evidence must represent naive midnight."
+                )
+
+            date_count += 1
+
+        else:
+            datetime_count += 1
+
+        if offset is None:
+            naive_count += 1
+
+        else:
+            aware_count += 1
+            offsets.add(offset)
+
+        epochs.append(epoch)
+
+    missing_tuple = tuple(missing_positions)
+    missing_set = set(missing_tuple)
+
+    if not set(
+        analysis.coerced_positions
+    ).issubset(missing_set):
+        raise DatetimeSafetyError(
+            "Coerced observations must be missing."
+        )
+
+    actual_invalid_count = len(
+        analysis.coerced_positions
+    )
+
+    actual_original_missing_count = (
+        len(missing_tuple) - actual_invalid_count
+    )
+
+    actual_valid_count = (
+        len(epochs) - len(missing_tuple)
+    )
+
+    expected_counts = (
+        len(epochs),
+        actual_valid_count,
+        actual_original_missing_count,
+        actual_invalid_count,
+        date_count,
+        datetime_count,
+        naive_count,
+        aware_count,
+    )
+
+    if count_fields != expected_counts:
+        raise DatetimeSafetyError(
+            "Datetime analysis count evidence mismatch."
+        )
+
+    actual_offsets = tuple(sorted(offsets))
+
+    target_offset = resolve_datetime_target_timezone(
+        naive_count=analysis.naive_count,
+        aware_count=analysis.aware_count,
+        timezone_offsets=analysis.timezone_offsets,
+        utc=analysis.utc,
+    )
+
+    if analysis.timezone_offsets != actual_offsets:
+        raise DatetimeSafetyError(
+            "Datetime timezone offset evidence mismatch."
+        )
+
+    return (
+        tuple(epochs),
+        missing_tuple,
+        target_offset,
+    )
+
+
+def build_datetime_storage_plan(
+    analysis: DatetimeColumnAnalysis,
+) -> DatetimeStoragePlan:
+    """Build an exact, mathematically validated datetime storage plan."""
+
+    (
+        epochs,
+        missing_positions,
+        target_offset,
+    ) = extract_datetime_storage_evidence(analysis)
+
+    if type(epochs) is not tuple:
+        raise DatetimeSafetyError(
+            "Datetime epoch evidence must be a tuple."
+        )
+
+    if len(epochs) != analysis.total_count:
+        raise DatetimeSafetyError(
+            "Datetime epoch evidence length mismatch."
+        )
+
+    if type(missing_positions) is not tuple:
+        raise DatetimeSafetyError(
+            "Missing datetime positions must be a tuple."
+        )
+
+    for position in missing_positions:
+
+        if (
+            type(position) is not int
+            or not 0 <= position < len(epochs)
+        ):
+            raise DatetimeSafetyError(
+                "Invalid missing datetime position."
+            )
+
+    actual_missing_positions = tuple(
+        position
+        for position, epoch in enumerate(epochs)
+        if epoch is None
+    )
+
+    if missing_positions != actual_missing_positions:
+        raise DatetimeSafetyError(
+            "Datetime missing-position evidence mismatch."
+        )
+
+    valid_epochs = tuple(
+        epoch
+        for epoch in epochs
+        if epoch is not None
+    )
+
+    if len(valid_epochs) != analysis.valid_count:
+        raise DatetimeSafetyError(
+            "Datetime valid epoch count mismatch."
+        )
+
+    target_unit = select_common_datetime_unit(
+        valid_epochs
+    )
+
+    factor = validate_datetime_storage_context(
+        target_unit,
+        target_offset,
+    )
+
+    offset_ns = (
+        0
+        if target_offset is None
+        else target_offset * 60 * 1_000_000_000
+    )
+
+    storage_ticks = []
+
+    for position, epoch in enumerate(epochs):
+
+        is_missing = epoch is None
+
+        if is_missing:
+
+            ticks = DATETIME_NAT_TICK
+
+        else:
+
+            validate_epoch_nanoseconds(epoch)
+
+            ticks = calculate_exact_storage_ticks(
+                epoch,
+                target_unit,
+            )
+
+            if (
+                type(ticks) is not int
+                or not DATETIME_MIN_VALID_TICK
+                <= ticks
+                <= DATETIME_MAX_VALID_TICK
+                or ticks * factor != epoch
+            ):
+                raise DatetimeSafetyError(
+                    f"Unsafe datetime storage ticks "
+                    f"at position {position}."
+                )
+
+        try:
+
+            verified_epoch, verified_wall = (
+                validate_datetime_storage_tick(
+                    ticks,
+                    unit=target_unit,
+                    timezone_offset_minutes=target_offset,
+                    is_missing=is_missing,
+                )
+            )
+
+        except DatetimeSafetyError as exc:
+
+            raise DatetimeSafetyError(
+                f"Unsafe datetime storage at position "
+                f"{position}: {exc}"
+            ) from exc
+
+        if is_missing:
+
+            if (
+                verified_epoch is not None
+                or verified_wall is not None
+            ):
+                raise DatetimeSafetyError(
+                    f"Invalid missing storage evidence "
+                    f"at position {position}."
+                )
+
+        else:
+
+            if (
+                type(verified_epoch) is not int
+                or type(verified_wall) is not int
+            ):
+                raise DatetimeSafetyError(
+                    f"Invalid verified datetime evidence "
+                    f"at position {position}."
+                )
+
+            if verified_epoch != epoch:
+                raise DatetimeSafetyError(
+                    f"Datetime storage epoch mismatch "
+                    f"at position {position}."
+                )
+
+            if verified_wall != epoch + offset_ns:
+                raise DatetimeSafetyError(
+                    f"Datetime storage wall-clock mismatch "
+                    f"at position {position}."
+                )
+
+        storage_ticks.append(ticks)
+
+    if len(storage_ticks) != analysis.total_count:
+        raise DatetimeSafetyError(
+            "Datetime storage tick count mismatch."
+        )
+
+    actual_nat_positions = tuple(
+        position
+        for position, tick in enumerate(storage_ticks)
+        if tick == DATETIME_NAT_TICK
+    )
+
+    if actual_nat_positions != missing_positions:
+        raise DatetimeSafetyError(
+            "Datetime NaT position mismatch."
+        )
+
+    return DatetimeStoragePlan(
+        column=analysis.column,
+        target_unit=target_unit,
+        timezone_offset_minutes=target_offset,
+        utc=analysis.utc,
+        storage_ticks=tuple(storage_ticks),
+        missing_positions=missing_positions,
+        coerced_positions=analysis.coerced_positions,
+        total_count=analysis.total_count,
+        valid_count=analysis.valid_count,
+        original_missing_count=analysis.original_missing_count,
+        invalid_count=analysis.invalid_count,
+    )
+
+
+def validate_datetime_storage_context(
+    unit: str,
+    timezone_offset_minutes: int | None,
+) -> int:
+    """Validate storage configuration and return its ns factor."""
+
+    factors = {
+        "s": 1_000_000_000,
+        "ms": 1_000_000,
+        "us": 1_000,
+        "ns": 1,
+    }
+
+    if type(unit) is not str:
+        raise DatetimeSafetyError(
+            "Datetime storage unit must be a string."
+        )
+
+    if unit not in factors:
+        raise DatetimeSafetyError(
+            f"Unsupported datetime storage unit: {unit!r}."
+        )
+
+    if timezone_offset_minutes is not None:
+
+        if type(timezone_offset_minutes) is not int:
+            raise DatetimeSafetyError(
+                "Timezone offset must be a native integer."
+            )
+
+        if not -1439 <= timezone_offset_minutes <= 1439:
+            raise DatetimeSafetyError(
+                "Timezone offset exceeds supported boundaries."
+            )
+
+    return factors[unit]
+
+
+def validate_datetime_storage_tick(
+    tick: int,
+    *,
+    unit: str,
+    timezone_offset_minutes: int | None,
+    is_missing: bool = False,
+) -> tuple[int | None, int | None]:
+    """Validate a storage tick using exact integer arithmetic.
+
+    Returns:
+        A tuple containing absolute epoch nanoseconds and
+        local wall-clock epoch nanoseconds.
+
+        For a verified missing value, returns (None, None).
+
+    Raises:
+        DatetimeSafetyError:
+            If configuration, missing evidence, integer
+            boundaries or calendar boundaries are invalid.
+    """
+
+    factor = validate_datetime_storage_context(
+        unit,
+        timezone_offset_minutes,
+    )
+
+    if type(tick) is not int:
+        raise DatetimeSafetyError(
+            "Datetime storage tick must be a native integer."
+        )
+
+    if type(is_missing) is not bool:
+        raise DatetimeSafetyError(
+            "Missing-value evidence must be boolean."
+        )
+
+    if is_missing:
+
+        if tick != DATETIME_NAT_TICK:
+            raise DatetimeSafetyError(
+                "Missing observation must use the NaT sentinel."
+            )
+
+        return None, None
+
+    if tick == DATETIME_NAT_TICK:
+        raise DatetimeSafetyError(
+            "Non-missing observation uses the NaT sentinel."
+        )
+
+    if not (
+        DATETIME_MIN_VALID_TICK
+        <= tick
+        <= DATETIME_MAX_VALID_TICK
+    ):
+        raise DatetimeSafetyError(
+            "Datetime storage tick exceeds signed int64 boundaries."
+        )
+
+    epoch_ns = tick * factor
+
+    offset_minutes = (
+        0
+        if timezone_offset_minutes is None
+        else timezone_offset_minutes
+    )
+
+    offset_ns = (
+        offset_minutes * 60 * 1_000_000_000
+    )
+
+    wall_ns = epoch_ns + offset_ns
+
+    wall_tick, remainder = divmod(
+        wall_ns,
+        factor,
+    )
+
+    if remainder != 0:
+        raise DatetimeSafetyError(
+            "Timezone adjustment requires precision loss."
+        )
+
+    if not (
+        DATETIME_MIN_VALID_TICK
+        <= wall_tick
+        <= DATETIME_MAX_VALID_TICK
+    ):
+        raise DatetimeSafetyError(
+            "Timezone-adjusted datetime exceeds signed int64 boundaries."
+        )
+
+    epoch_ordinal = date(1970, 1, 1).toordinal()
+
+    nanoseconds_per_day = (
+        86_400 * 1_000_000_000
+    )
+
+    minimum_calendar_ns = (
+        (date.min.toordinal() - epoch_ordinal)
+        * nanoseconds_per_day
+    )
+
+    maximum_calendar_ns = (
+        (date.max.toordinal() - epoch_ordinal + 1)
+        * nanoseconds_per_day
+        - 1
+    )
+
+    if not (
+        minimum_calendar_ns
+        <= epoch_ns
+        <= maximum_calendar_ns
+    ):
+        raise DatetimeSafetyError(
+            "Datetime epoch exceeds supported calendar boundaries."
+        )
+
+    if not (
+        minimum_calendar_ns
+        <= wall_ns
+        <= maximum_calendar_ns
+    ):
+        raise DatetimeSafetyError(
+            "Local datetime exceeds supported calendar boundaries."
+        )
+
+    return epoch_ns, wall_ns
+
+
+def derive_datetime_wall_components(
+    wall_nanoseconds: int,
+) -> tuple[int, int, int, int, int, int, int, int]:
+    """Derive exact calendar components using integer arithmetic."""
+
+    if type(wall_nanoseconds) is not int:
+        raise DatetimeSafetyError(
+            "Wall-clock nanoseconds must be a native integer."
+        )
+
+    nanoseconds_per_second = 1_000_000_000
+    nanoseconds_per_day = 86_400 * nanoseconds_per_second
+
+    epoch_ordinal = date(1970, 1, 1).toordinal()
+
+    days, remaining_ns = divmod(
+        wall_nanoseconds,
+        nanoseconds_per_day,
+    )
+
+    ordinal = epoch_ordinal + days
+
+    if not date.min.toordinal() <= ordinal <= date.max.toordinal():
+        raise DatetimeSafetyError(
+            "Wall-clock datetime exceeds supported calendar boundaries."
+        )
+
+    calendar_date = date.fromordinal(ordinal)
+
+    seconds, fractional_ns = divmod(
+        remaining_ns,
+        nanoseconds_per_second,
+    )
+
+    hour, seconds = divmod(seconds, 3600)
+    minute, second = divmod(seconds, 60)
+
+    microsecond, nanosecond = divmod(
+        fractional_ns,
+        1000,
+    )
+
+    return (
+        calendar_date.year,
+        calendar_date.month,
+        calendar_date.day,
+        hour,
+        minute,
+        second,
+        microsecond,
+        nanosecond,
+    )
+
+
+def reconstruct_datetime_timestamp(
+    tick: int,
+    *,
+    unit: DatetimeStorageUnit,
+    timezone_offset_minutes: int | None,
+    is_missing: bool = False,
+) -> pd.Timestamp | type(pd.NaT):
+    """Reconstruct a timestamp from mathematically validated storage."""
+
+    validate_datetime_storage_tick(
+        tick,
+        unit=unit,
+        timezone_offset_minutes=timezone_offset_minutes,
+        is_missing=is_missing,
+    )
+
+    if is_missing:
+        validate_datetime_round_trip(
+            pd.NaT,
+            tick=tick,
+            unit=unit,
+            timezone_offset_minutes=timezone_offset_minutes,
+            is_missing=True,
+        )
+
+        return pd.NaT
+
+    target_timezone = (
+        None
+        if timezone_offset_minutes is None
+        else timezone(
+            timedelta(minutes=timezone_offset_minutes)
+        )
+    )
+
+    try:
+        reconstructed = pd.Timestamp(
+            tick,
+            unit=unit,
+            tz=target_timezone,
+        )
+
+    except (
+        ValueError,
+        TypeError,
+        OverflowError,
+        RuntimeWarning,
+    ) as exc:
+        raise DatetimeSafetyError(
+            "Pandas timestamp reconstruction failed."
+        ) from exc
+
+    if reconstructed is pd.NaT:
+        raise DatetimeSafetyError(
+            "Non-missing storage tick reconstructed as NaT."
+        )
+
+    if type(reconstructed) is not pd.Timestamp:
+        raise DatetimeSafetyError(
+            "Unexpected reconstructed timestamp type."
+        )
+
+    validate_datetime_round_trip(
+        reconstructed,
+        tick=tick,
+        unit=unit,
+        timezone_offset_minutes=timezone_offset_minutes,
+        is_missing=False,
+    )
+
+    return reconstructed
+
+
+def validate_datetime_round_trip(
+    reconstructed: object,
+    *,
+    tick: int,
+    unit: DatetimeStorageUnit,
+    timezone_offset_minutes: int | None,
+    is_missing: bool = False,
+) -> None:
+    """Verify reconstructed datetime evidence against exact storage."""
+
+    expected_epoch, expected_wall = validate_datetime_storage_tick(
+        tick,
+        unit=unit,
+        timezone_offset_minutes=timezone_offset_minutes,
+        is_missing=is_missing,
+    )
+
+    if is_missing:
+
+        if reconstructed is not pd.NaT:
+            raise DatetimeSafetyError(
+                "Missing observation did not reconstruct as NaT."
+            )
+
+        return
+
+    if reconstructed is pd.NaT:
+        raise DatetimeSafetyError(
+            "Non-missing observation reconstructed as NaT."
+        )
+
+    if type(reconstructed) is not pd.Timestamp:
+        raise DatetimeSafetyError(
+            "Round-trip validation requires a Pandas Timestamp."
+        )
+
+    if expected_epoch is None or expected_wall is None:
+        raise DatetimeSafetyError(
+            "Missing expected datetime evidence."
+        )
+
+    try:
+        actual_epoch, actual_offset = (
+            native_datetime_epoch_nanoseconds(reconstructed)
+        )
+
+        actual_components = (
+            reconstructed.year,
+            reconstructed.month,
+            reconstructed.day,
+            reconstructed.hour,
+            reconstructed.minute,
+            reconstructed.second,
+            reconstructed.microsecond,
+            reconstructed.nanosecond,
+        )
+
+        expected_components = derive_datetime_wall_components(
+            expected_wall
+        )
+
+    except DatetimeSafetyError:
+        raise
+
+    except (
+        ValueError,
+        TypeError,
+        OverflowError,
+        RuntimeWarning,
+    ) as exc:
+        raise DatetimeSafetyError(
+            "Unable to extract datetime round-trip evidence."
+        ) from exc
+
+    if type(actual_epoch) is not int:
+        raise DatetimeSafetyError(
+            "Invalid reconstructed epoch evidence."
+        )
+
+    if actual_epoch != expected_epoch:
+        raise DatetimeSafetyError(
+            "Datetime round-trip epoch mismatch."
+        )
+
+    if actual_offset is not None and type(actual_offset) is not int:
+        raise DatetimeSafetyError(
+            "Invalid reconstructed timezone evidence."
+        )
+
+    if actual_offset != timezone_offset_minutes:
+        raise DatetimeSafetyError(
+            "Datetime round-trip timezone mismatch."
+        )
+
+    if actual_components != expected_components:
+        raise DatetimeSafetyError(
+            "Datetime round-trip calendar component mismatch."
+        )
+
+    if reconstructed.fold != 0:
+        raise DatetimeSafetyError(
+            "Unexpected datetime fold value."
+        )
+
+    factor = validate_datetime_storage_context(
+        unit,
+        timezone_offset_minutes,
+    )
+
+    recovered_tick, remainder = divmod(
+        actual_epoch,
+        factor,
+    )
+
+    if remainder != 0 or recovered_tick != tick:
+        raise DatetimeSafetyError(
+            "Datetime round-trip storage tick mismatch."
+        )
