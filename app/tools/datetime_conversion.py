@@ -4251,6 +4251,137 @@ def extract_datetime_observation_identity(
     )
 
 
+def _validate_datetime_observation_identity_result(
+    identity: object,
+    parsed: ParsedDatetimeValue,
+) -> None:
+    """Validate extracted identity evidence before comparison.
+
+    Identity agreement alone is insufficient because malformed
+    values may compare equally to valid native Python values.
+    """
+
+    if type(identity) is not tuple or len(identity) != 3:
+        raise DatetimeSafetyError(
+            "Invalid datetime observation identity result."
+        )
+
+    kind, epoch, original_offset = identity
+
+    if type(kind) is not str or kind not in (
+        "missing",
+        "date",
+        "datetime",
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime observation identity kind."
+        )
+
+    if kind != parsed.kind:
+        raise DatetimeSafetyError(
+            "Datetime observation identity kind mismatch."
+        )
+
+    if original_offset is not None:
+        if type(original_offset) is not int:
+            raise DatetimeSafetyError(
+                "Invalid datetime observation identity offset type."
+            )
+
+        if not -1440 < original_offset < 1440:
+            raise DatetimeSafetyError(
+                "Invalid datetime observation identity offset range."
+            )
+
+    if kind == "missing":
+        if (
+            parsed.value is not None
+            or epoch is not None
+            or original_offset is not None
+        ):
+            raise DatetimeSafetyError(
+                "Invalid missing datetime observation identity."
+            )
+
+        return
+
+    if type(epoch) is not int:
+        raise DatetimeSafetyError(
+            "Invalid datetime observation identity epoch type."
+        )
+
+    validate_epoch_nanoseconds(epoch)
+
+    if type(parsed.value) is not pd.Timestamp:
+        raise DatetimeSafetyError(
+            "Invalid datetime observation timestamp."
+        )
+
+    reference_offset = validate_native_timezone(
+        parsed.value
+    )
+
+    if reference_offset is not None:
+        if (
+            type(reference_offset) is not int
+            or not -1440 < reference_offset < 1440
+        ):
+            raise DatetimeSafetyError(
+                "Invalid reference datetime timezone offset."
+            )
+
+    if original_offset != reference_offset:
+        raise DatetimeSafetyError(
+            "Datetime observation identity offset mismatch."
+        )
+
+    if kind == "date":
+        if (
+            original_offset is not None
+            or epoch % 86_400_000_000_000 != 0
+        ):
+            raise DatetimeSafetyError(
+                "Invalid date-only datetime observation identity."
+            )
+
+    # Reconstruct the reference epoch independently using
+    # exact calendar arithmetic rather than the identity
+    # extraction dependency or floating-point timestamps.
+    timestamp = parsed.value
+
+    days_since_epoch = (
+        timestamp.toordinal() - 719163
+    )
+
+    seconds_since_midnight = (
+        timestamp.hour * 3600
+        + timestamp.minute * 60
+        + timestamp.second
+    )
+
+    wall_epoch = (
+        (
+            days_since_epoch * 86400
+            + seconds_since_midnight
+        ) * 1_000_000_000
+        + timestamp.microsecond * 1000
+        + timestamp.nanosecond
+    )
+
+    reference_offset_ns = (
+        0
+        if reference_offset is None
+        else reference_offset * 60 * 1_000_000_000
+    )
+
+    reference_epoch = wall_epoch - reference_offset_ns
+
+    if epoch != reference_epoch:
+        raise DatetimeSafetyError(
+            "Datetime observation identity epoch mismatch."
+        )
+
+
 def validate_datetime_source_observations(
     evidence: DatetimeSourceEvidence,
     analysis: DatetimeColumnAnalysis,
@@ -4323,6 +4454,7 @@ def validate_datetime_source_observations(
                     expected
                 )
             )
+            _validate_datetime_observation_identity_result(expected_identity, expected)
 
         except DatetimeSafetyError as exc:
 
@@ -4338,6 +4470,7 @@ def validate_datetime_source_observations(
                     actual
                 )
             )
+            _validate_datetime_observation_identity_result(actual_identity, actual)
 
         except DatetimeSafetyError as exc:
 
@@ -4363,3 +4496,1139 @@ def validate_datetime_source_observations(
                 "Observation timezone offset mismatch "
                 f"at position {position}."
             )
+
+def validate_datetime_source_storage_ticks(
+    evidence: DatetimeSourceEvidence,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Verify storage ticks against independent source observations.
+
+    Every valid storage tick must represent the exact epoch
+    nanoseconds of its corresponding source observation.
+
+    Missing and coerced observations must use the reserved
+    NaT sentinel.
+
+    Storage ticks represent absolute epoch nanoseconds.
+    The target timezone offset affects local wall-clock
+    evidence but must not alter the absolute epoch.
+
+    This validator does not establish whether the selected
+    storage resolution is optimal or whether the target
+    timezone satisfies the requested conversion policy.
+
+    Evidence must originate from the independent source
+    extraction path.
+
+    The supplied evidence, analysis and storage plan are
+    treated as read-only and are never regenerated.
+
+    Raises:
+        DatetimeSafetyError: If source and storage evidence
+            violate the exact storage contract.
+    """
+
+    if type(evidence) is not DatetimeSourceEvidence:
+        raise DatetimeSafetyError(
+            "Invalid independent datetime source evidence."
+        )
+
+    if type(analysis) is not DatetimeColumnAnalysis:
+        raise DatetimeSafetyError(
+            "Invalid datetime column analysis."
+        )
+
+    if type(plan) is not DatetimeStoragePlan:
+        raise DatetimeSafetyError(
+            "Invalid datetime storage plan."
+        )
+
+    validate_datetime_plan_structure(
+        analysis,
+        plan,
+    )
+
+    validate_datetime_source_metadata_and_counts(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    validate_datetime_source_positions(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    validate_datetime_source_observations(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    unit = plan.target_unit
+    target_offset = plan.timezone_offset_minutes
+
+
+
+    factor = validate_datetime_storage_context(
+        unit,
+        target_offset,
+    )
+
+    if type(factor) is not int or factor <= 0:
+        raise DatetimeSafetyError(
+            "Invalid datetime storage factor evidence."
+        )
+
+    reference_factor = validate_storage_unit(unit)
+
+    if (
+        type(reference_factor) is not int
+        or reference_factor <= 0
+        or factor != reference_factor
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime storage factor evidence."
+        )
+
+
+
+
+    source_values = evidence.parsed_values
+    storage_ticks = plan.storage_ticks
+
+    if type(source_values) is not tuple:
+        raise DatetimeSafetyError(
+            "Independent datetime observations must be a tuple."
+        )
+
+    if type(storage_ticks) is not tuple:
+        raise DatetimeSafetyError(
+            "Datetime storage ticks must be a tuple."
+        )
+
+    if (
+        len(source_values) != evidence.total_count
+        or len(storage_ticks) != evidence.total_count
+    ):
+        raise DatetimeSafetyError(
+            "Source and storage observation count mismatch."
+        )
+
+    offset_ns = (
+        0
+        if target_offset is None
+        else target_offset * 60 * 1_000_000_000
+    )
+
+    for position, (parsed, recorded_tick) in enumerate(
+        zip(
+            source_values,
+            storage_ticks,
+            strict=True,
+        )
+    ):
+
+        identity_result = extract_datetime_observation_identity(
+            parsed
+        )
+
+        if (
+            type(identity_result) is not tuple
+            or len(identity_result) != 3
+        ):
+            raise DatetimeSafetyError(
+                "Invalid datetime observation identity result "
+                f"at position {position}."
+            )
+
+        kind, expected_epoch, original_offset = identity_result
+
+        if (
+            type(kind) is not str
+            or kind not in ("missing", "date", "datetime")
+        ):
+            raise DatetimeSafetyError(
+                "Invalid datetime observation identity kind "
+                f"at position {position}."
+            )
+
+        if kind != parsed.kind:
+            raise DatetimeSafetyError(
+                "Datetime observation identity kind mismatch "
+                f"at position {position}."
+            )
+
+        if (
+            original_offset is not None
+            and type(original_offset) is not int
+        ):
+            raise DatetimeSafetyError(
+                "Invalid datetime observation identity offset type "
+                f"at position {position}."
+            )
+
+        if (
+            original_offset is not None
+            and not -1440 < original_offset < 1440
+        ):
+            raise DatetimeSafetyError(
+                "Invalid datetime observation identity offset range "
+                f"at position {position}."
+            )
+
+        expected_original_offset = None
+
+        if kind != "missing":
+            source_offset_delta = parsed.value.utcoffset()
+
+            if source_offset_delta is not None:
+                offset_microseconds = (
+                    (
+                        source_offset_delta.days * 86400
+                        + source_offset_delta.seconds
+                    ) * 1_000_000
+                    + source_offset_delta.microseconds
+                )
+
+                expected_original_offset, remainder = divmod(
+                    offset_microseconds,
+                    60_000_000,
+                )
+
+                if (
+                    remainder != 0
+                    or not -1440 < expected_original_offset < 1440
+                ):
+                    raise DatetimeSafetyError(
+                        "Invalid original source timezone offset "
+                        f"at position {position}."
+                    )
+
+        if original_offset != expected_original_offset:
+            raise DatetimeSafetyError(
+                "Datetime observation identity offset mismatch "
+                f"at position {position}."
+            )
+
+        is_missing = kind == "missing"
+
+        validate_datetime_tick_structure(
+            recorded_tick,
+            is_missing=is_missing,
+        )
+
+        if is_missing:
+
+            if (
+                expected_epoch is not None
+                or recorded_tick != DATETIME_NAT_TICK
+            ):
+                raise DatetimeSafetyError(
+                    "Invalid missing source storage evidence "
+                    f"at position {position}."
+                )
+
+        else:
+
+            if kind not in ("date", "datetime"):
+                raise DatetimeSafetyError(
+                    "Invalid source observation kind "
+                    f"at position {position}."
+                )
+
+            if type(expected_epoch) is not int:
+                raise DatetimeSafetyError(
+                    "Invalid source epoch evidence "
+                    f"at position {position}."
+                )
+
+            if (
+                kind == "date"
+                and expected_epoch % 86_400_000_000_000 != 0
+            ):
+                raise DatetimeSafetyError(
+                    "Invalid date-only source epoch midnight alignment "
+                    f"at position {position}."
+                )
+
+            expected_tick = calculate_exact_storage_ticks(
+                expected_epoch,
+                unit,
+            )
+
+            if expected_tick is None:
+                raise DatetimeSafetyError(
+                    "Source epoch is not exactly representable "
+                    f"at position {position}."
+                )
+
+            if (
+                type(expected_tick) is not int
+                or not DATETIME_MIN_VALID_TICK
+                <= expected_tick
+                <= DATETIME_MAX_VALID_TICK
+                or expected_tick * factor != expected_epoch
+            ):
+                raise DatetimeSafetyError(
+                    "Invalid calculated source storage tick "
+                    f"at position {position}."
+                )
+
+            if recorded_tick != expected_tick:
+                raise DatetimeSafetyError(
+                    "Source storage tick mismatch "
+                    f"at position {position}."
+                )
+
+
+        verification_result = validate_datetime_storage_tick(
+            recorded_tick,
+            unit=unit,
+            timezone_offset_minutes=target_offset,
+            is_missing=is_missing,
+        )
+
+        if (
+            type(verification_result) is not tuple
+            or len(verification_result) != 2
+        ):
+            raise DatetimeSafetyError(
+                "Invalid datetime storage verification result "
+                f"at position {position}."
+            )
+
+        verified_epoch, verified_wall = verification_result
+
+
+        if is_missing:
+
+            if (
+                verified_epoch is not None
+                or verified_wall is not None
+            ):
+                raise DatetimeSafetyError(
+                    "Invalid verified missing storage evidence "
+                    f"at position {position}."
+                )
+
+            continue
+
+        if (
+            type(verified_epoch) is not int
+            or type(verified_wall) is not int
+        ):
+            raise DatetimeSafetyError(
+                "Invalid verified source storage evidence "
+                f"at position {position}."
+            )
+
+        if verified_epoch != expected_epoch:
+            raise DatetimeSafetyError(
+                "Source storage epoch mismatch "
+                f"at position {position}."
+            )
+
+        if verified_wall != expected_epoch + offset_ns:
+            raise DatetimeSafetyError(
+                "Source storage wall-clock mismatch "
+                f"at position {position}."
+            )
+
+
+def validate_datetime_source_storage_policy(
+    evidence: DatetimeSourceEvidence,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Verify the requested timezone and coarsest exact resolution.
+
+    Independent source observations are authoritative.
+
+    This validator also independently compares recorded storage
+    ticks against calendar-derived epoch evidence.
+
+    Inputs are treated as read-only.
+    """
+
+    validate_datetime_source_storage_ticks(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    # Independent reference constants deliberately avoid
+    # the planner's storage-unit selection dependencies.
+    reference_factors = (
+        ("s", 1_000_000_000),
+        ("ms", 1_000_000),
+        ("us", 1_000),
+        ("ns", 1),
+    )
+
+    min_tick = -(2 ** 63) + 1
+    max_tick = 2 ** 63 - 1
+    nat_tick = -(2 ** 63)
+
+    candidates = {
+        unit
+        for unit, _ in reference_factors
+    }
+
+    valid_count = 0
+    naive_count = 0
+    aware_count = 0
+    observed_offsets = set()
+
+    selected_factor = next(
+        (
+            factor
+            for unit, factor in reference_factors
+            if unit == plan.target_unit
+        ),
+        None,
+    )
+
+    if selected_factor is None:
+        raise DatetimeSafetyError(
+            "Invalid source storage policy unit."
+        )
+
+    for position, (parsed, recorded_tick) in enumerate(
+        zip(
+            evidence.parsed_values,
+            plan.storage_ticks,
+            strict=True,
+        )
+    ):
+        if parsed.kind == "missing":
+            if recorded_tick != nat_tick:
+                raise DatetimeSafetyError(
+                    "Invalid source policy missing tick "
+                    f"at position {position}."
+                )
+
+            continue
+
+        timestamp = parsed.value
+
+        if type(timestamp) is not pd.Timestamp:
+            raise DatetimeSafetyError(
+                "Invalid source policy timestamp "
+                f"at position {position}."
+            )
+
+        offset_delta = timestamp.utcoffset()
+
+        if offset_delta is None:
+            naive_count += 1
+            offset_minutes = None
+
+        else:
+            offset_microseconds = (
+                (
+                    offset_delta.days * 86400
+                    + offset_delta.seconds
+                ) * 1_000_000
+                + offset_delta.microseconds
+            )
+
+            offset_minutes, remainder = divmod(
+                offset_microseconds,
+                60_000_000,
+            )
+
+            if (
+                remainder != 0
+                or not -1440 < offset_minutes < 1440
+            ):
+                raise DatetimeSafetyError(
+                    "Invalid source policy timezone offset "
+                    f"at position {position}."
+                )
+
+            aware_count += 1
+            observed_offsets.add(offset_minutes)
+
+        valid_count += 1
+
+        # Derive the epoch directly from calendar components.
+        # No floating-point timestamp conversion is used.
+        wall_epoch = (
+            (
+                (timestamp.toordinal() - 719163) * 86400
+                + timestamp.hour * 3600
+                + timestamp.minute * 60
+                + timestamp.second
+            ) * 1_000_000_000
+            + timestamp.microsecond * 1000
+            + timestamp.nanosecond
+        )
+
+        offset_ns = (
+            0
+            if offset_minutes is None
+            else offset_minutes * 60 * 1_000_000_000
+        )
+
+        epoch = wall_epoch - offset_ns
+
+        # Independently verify the selected storage tick.
+        reference_tick, remainder = divmod(
+            epoch,
+            selected_factor,
+        )
+
+        if (
+            remainder != 0
+            or not min_tick <= reference_tick <= max_tick
+            or type(recorded_tick) is not int
+            or recorded_tick != reference_tick
+        ):
+            raise DatetimeSafetyError(
+                "Independent source policy tick mismatch "
+                f"at position {position}."
+            )
+
+        feasible_units = set()
+
+        for unit, factor in reference_factors:
+            tick, remainder = divmod(
+                epoch,
+                factor,
+            )
+
+            if (
+                remainder == 0
+                and min_tick <= tick <= max_tick
+            ):
+                feasible_units.add(unit)
+
+        candidates.intersection_update(
+            feasible_units
+        )
+
+    if valid_count == 0:
+        raise DatetimeSafetyError(
+            "No valid source storage policy observations."
+        )
+
+    if (
+        valid_count != evidence.valid_count
+        or naive_count != evidence.naive_count
+        or aware_count != evidence.aware_count
+        or tuple(sorted(observed_offsets))
+        != evidence.timezone_offsets
+    ):
+        raise DatetimeSafetyError(
+            "Independent source timezone evidence mismatch."
+        )
+
+    if naive_count and aware_count:
+        raise DatetimeSafetyError(
+            "Mixed naive and aware source observations."
+        )
+
+    if type(evidence.utc) is not bool:
+        raise DatetimeSafetyError(
+            "Invalid source UTC policy."
+        )
+
+    if naive_count:
+        if evidence.utc:
+            raise DatetimeSafetyError(
+                "UTC normalization requires aware observations."
+            )
+
+        expected_offset = None
+
+    elif evidence.utc:
+        expected_offset = 0
+
+    else:
+        if len(observed_offsets) != 1:
+            raise DatetimeSafetyError(
+                "Mixed source offsets require UTC normalization."
+            )
+
+        expected_offset = next(
+            iter(observed_offsets)
+        )
+
+    if plan.timezone_offset_minutes != expected_offset:
+        raise DatetimeSafetyError(
+            "Source storage timezone policy mismatch."
+        )
+
+    expected_unit = next(
+        (
+            unit
+            for unit, _ in reference_factors
+            if unit in candidates
+        ),
+        None,
+    )
+
+    if expected_unit is None:
+        raise DatetimeSafetyError(
+            "No exact common source storage resolution."
+        )
+
+    if plan.target_unit != expected_unit:
+        raise DatetimeSafetyError(
+            "Source storage resolution policy mismatch."
+        )
+
+
+def build_verified_datetime_plan(
+    df: pd.DataFrame,
+    column: str,
+    *,
+    date_format: str | None = None,
+    errors: DatetimeErrorPolicy = "raise",
+    utc: bool = False,
+) -> tuple[
+    DatetimeColumnAnalysis,
+    DatetimeStoragePlan,
+]:
+    """Build and independently verify a datetime storage plan.
+
+    The original DataFrame remains authoritative.
+    No converted data is materialized by this function.
+    """
+
+    analysis = analyze_datetime_column(
+        df,
+        column,
+        date_format=date_format,
+        errors=errors,
+        utc=utc,
+    )
+
+    plan = build_datetime_storage_plan(
+        analysis
+    )
+
+    source = validate_datetime_source_contract(
+        df,
+        analysis,
+        plan,
+        column=column,
+        date_format=date_format,
+        errors=errors,
+        utc=utc,
+    )
+
+    evidence = (
+        extract_independent_datetime_source_evidence(
+            source,
+            date_format=date_format,
+            errors=errors,
+            utc=utc,
+        )
+    )
+
+    validate_datetime_source_storage_policy(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    return analysis, plan
+
+
+def validate_materialized_datetime_series(
+    source: pd.Series,
+    converted: pd.Series,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Verify the materialized datetime representation.
+
+    This validates output integrity against an independently
+    verified storage plan. It does not establish source
+    provenance on its own.
+    """
+
+    import numpy as np
+
+    if type(source) is not pd.Series:
+        raise DatetimeSafetyError(
+            "Invalid source datetime Series."
+        )
+
+    if type(converted) is not pd.Series:
+        raise DatetimeSafetyError(
+            "Invalid materialized datetime Series."
+        )
+
+    validate_datetime_plan_structure(
+        analysis,
+        plan,
+    )
+
+    if (
+        len(source) != plan.total_count
+        or len(converted) != plan.total_count
+    ):
+        raise DatetimeSafetyError(
+            "Materialized datetime observation count mismatch."
+        )
+
+    if (
+        type(source.name) is not str
+        or source.name != plan.column
+        or type(converted.name) is not str
+        or converted.name != source.name
+    ):
+        raise DatetimeSafetyError(
+            "Materialized datetime column name mismatch."
+        )
+
+    if str(source.dtype) != analysis.source_dtype:
+        raise DatetimeSafetyError(
+            "Materialized datetime source dtype mismatch."
+        )
+
+    try:
+        pd.testing.assert_index_equal(
+            converted.index,
+            source.index,
+            exact=True,
+            check_names=True,
+            check_exact=True,
+        )
+
+    except AssertionError as exc:
+        raise DatetimeSafetyError(
+            "Materialized datetime index mismatch."
+        ) from exc
+
+    if str(converted.dtype) != plan.target_dtype:
+        raise DatetimeSafetyError(
+            "Materialized datetime dtype mismatch."
+        )
+
+    array = converted.array
+
+    if type(array) is not pd.arrays.DatetimeArray:
+        raise DatetimeSafetyError(
+            "Invalid materialized datetime array."
+        )
+
+    raw_ticks = array.asi8
+
+    if (
+        type(raw_ticks) is not np.ndarray
+        or raw_ticks.ndim != 1
+        or raw_ticks.dtype != np.dtype("int64")
+        or len(raw_ticks) != plan.total_count
+    ):
+        raise DatetimeSafetyError(
+            "Invalid materialized datetime tick array."
+        )
+
+    actual_ticks = tuple(
+        int(tick)
+        for tick in raw_ticks
+    )
+
+    if actual_ticks != plan.storage_ticks:
+        raise DatetimeSafetyError(
+            "Materialized datetime storage tick mismatch."
+        )
+
+    actual_missing_positions = tuple(
+        position
+        for position, missing in enumerate(
+            converted.isna().to_numpy()
+        )
+        if missing
+    )
+
+    if (
+        actual_missing_positions
+        != plan.missing_positions
+    ):
+        raise DatetimeSafetyError(
+            "Materialized datetime missing positions mismatch."
+        )
+
+    missing_positions = set(
+        plan.missing_positions
+    )
+
+    for position, tick in enumerate(
+        plan.storage_ticks
+    ):
+        validate_datetime_round_trip(
+            converted.iloc[position],
+            tick=tick,
+            unit=plan.target_unit,
+            timezone_offset_minutes=(
+                plan.timezone_offset_minutes
+            ),
+            is_missing=(
+                position in missing_positions
+            ),
+        )
+
+
+def materialize_datetime_series(
+    source: pd.Series,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> pd.Series:
+    """Materialize a datetime Series from verified storage ticks.
+
+    The caller must independently verify source provenance
+    and storage policy before invoking this function.
+
+    The source Series is treated as read-only.
+    """
+
+    import numpy as np
+
+    if type(source) is not pd.Series:
+        raise DatetimeSafetyError(
+            "Invalid source datetime Series."
+        )
+
+    validate_datetime_plan_structure(
+        analysis,
+        plan,
+    )
+
+    if len(source) != plan.total_count:
+        raise DatetimeSafetyError(
+            "Source datetime observation count mismatch."
+        )
+
+    if (
+        type(source.name) is not str
+        or source.name != plan.column
+    ):
+        raise DatetimeSafetyError(
+            "Source datetime column name mismatch."
+        )
+
+    if str(source.dtype) != analysis.source_dtype:
+        raise DatetimeSafetyError(
+            "Source datetime dtype mismatch."
+        )
+
+    unit = plan.target_unit
+    offset = plan.timezone_offset_minutes
+
+    validate_datetime_storage_context(
+        unit,
+        offset,
+    )
+
+    # Validate every tick before constructing the array.
+    missing_positions = set(
+        plan.missing_positions
+    )
+
+    for position, tick in enumerate(
+        plan.storage_ticks
+    ):
+        validate_datetime_storage_tick(
+            tick,
+            unit=unit,
+            timezone_offset_minutes=offset,
+            is_missing=(
+                position in missing_positions
+            ),
+        )
+
+    try:
+        raw_ticks = np.array(
+            plan.storage_ticks,
+            dtype=np.int64,
+        )
+
+        raw_datetime = raw_ticks.view(
+            f"datetime64[{unit}]"
+        )
+
+        if offset is None:
+            array = pd.array(
+                raw_datetime,
+                dtype=f"datetime64[{unit}]",
+            )
+
+        else:
+            target_timezone = timezone(
+                timedelta(minutes=offset)
+            )
+
+            array = (
+                pd.DatetimeIndex(raw_datetime)
+                .tz_localize(timezone.utc)
+                .tz_convert(target_timezone)
+                .array
+            )
+
+        converted = pd.Series(
+            array,
+            index=source.index.copy(deep=True),
+            name=source.name,
+            copy=True,
+        )
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError,
+        RuntimeWarning,
+    ) as exc:
+        raise DatetimeSafetyError(
+            "Unable to materialize the datetime Series."
+        ) from exc
+
+    validate_materialized_datetime_series(
+        source,
+        converted,
+        analysis,
+        plan,
+    )
+
+    return converted
+
+
+def validate_datetime_operation(
+    df: pd.DataFrame,
+    operation: object,
+):
+    """Validate the public datetime conversion request."""
+
+    from app.schemas.cleaning import ConvertDatetimeOperation
+
+    if type(operation) is not ConvertDatetimeOperation:
+        raise DatetimeSafetyError(
+            "Invalid datetime conversion operation."
+        )
+
+    if type(df) is not pd.DataFrame:
+        raise DatetimeSafetyError(
+            "Invalid datetime source DataFrame."
+        )
+
+    if (
+        type(operation.operation) is not str
+        or operation.operation != "convert_datetime"
+    ):
+        raise DatetimeSafetyError(
+            "Invalid datetime operation discriminator."
+        )
+
+    # Revalidate the actual fields rather than relying
+    # exclusively on prior Pydantic construction.
+    validate_datetime_column(
+        df,
+        operation.column,
+        date_format=operation.date_format,
+        errors=operation.errors,
+        utc=operation.utc,
+    )
+
+    return operation
+
+
+def validate_datetime_dataframe_integrity(
+    source: pd.DataFrame,
+    converted: pd.DataFrame,
+    column: str,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Verify complete DataFrame integration integrity."""
+
+    if type(source) is not pd.DataFrame:
+        raise DatetimeSafetyError(
+            "Invalid source datetime DataFrame."
+        )
+
+    if type(converted) is not pd.DataFrame:
+        raise DatetimeSafetyError(
+            "Invalid converted datetime DataFrame."
+        )
+
+    if source is converted:
+        raise DatetimeSafetyError(
+            "Converted DataFrame aliases the source."
+        )
+
+    validate_datetime_plan_structure(
+        analysis,
+        plan,
+    )
+
+    if (
+        type(column) is not str
+        or column != analysis.column
+        or column != plan.column
+    ):
+        raise DatetimeSafetyError(
+            "Datetime DataFrame target column mismatch."
+        )
+
+    if source.shape != converted.shape:
+        raise DatetimeSafetyError(
+            "Datetime DataFrame shape mismatch."
+        )
+
+    try:
+        pd.testing.assert_index_equal(
+            source.index,
+            converted.index,
+            exact=True,
+            check_names=True,
+            check_exact=True,
+        )
+
+        pd.testing.assert_index_equal(
+            source.columns,
+            converted.columns,
+            exact=True,
+            check_names=True,
+            check_exact=True,
+        )
+
+    except AssertionError as exc:
+        raise DatetimeSafetyError(
+            "Datetime DataFrame axis integrity mismatch."
+        ) from exc
+
+    target_positions = [
+        position
+        for position, label in enumerate(source.columns)
+        if type(label) is str and label == column
+    ]
+
+    if len(target_positions) != 1:
+        raise DatetimeSafetyError(
+            "Datetime target column must be unique."
+        )
+
+    target_position = target_positions[0]
+
+    unaffected_positions = [
+        position
+        for position in range(source.shape[1])
+        if position != target_position
+    ]
+
+    try:
+        pd.testing.assert_frame_equal(
+            source.iloc[:, unaffected_positions],
+            converted.iloc[:, unaffected_positions],
+            check_dtype=True,
+            check_exact=True,
+            check_index_type=True,
+            check_column_type=True,
+            check_names=True,
+            check_like=False,
+        )
+
+    except AssertionError as exc:
+        raise DatetimeSafetyError(
+            "Unaffected DataFrame columns were modified."
+        ) from exc
+
+    validate_materialized_datetime_series(
+        source.iloc[:, target_position],
+        converted.iloc[:, target_position],
+        analysis,
+        plan,
+    )
+
+
+def convert_datetime_column(
+    df: pd.DataFrame,
+    operation: object,
+) -> tuple[
+    pd.DataFrame,
+    DatetimeColumnAnalysis,
+    DatetimeStoragePlan,
+]:
+    """Safely convert one column without mutating its source.
+
+    Returns:
+        Converted DataFrame, datetime analysis and storage plan.
+
+    Conversion results are returned only after independent
+    source, storage and final output verification.
+    """
+
+    validated = validate_datetime_operation(
+        df,
+        operation,
+    )
+
+    column = validated.column
+
+    snapshot = df.copy(deep=True)
+
+    analysis, plan = build_verified_datetime_plan(
+        snapshot,
+        column,
+        date_format=validated.date_format,
+        errors=validated.errors,
+        utc=validated.utc,
+    )
+
+    source = snapshot[column]
+
+    converted_series = materialize_datetime_series(
+        source,
+        analysis,
+        plan,
+    )
+
+    try:
+        converted = snapshot.copy(deep=True)
+
+        # Assign the ExtensionArray positionally rather
+        # than aligning Series labels.
+        converted[column] = converted_series.array.copy()
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError,
+        RuntimeWarning,
+    ) as exc:
+        raise DatetimeSafetyError(
+            "Unable to integrate the converted datetime column."
+        ) from exc
+
+    validate_datetime_dataframe_integrity(
+        snapshot,
+        converted,
+        column,
+        analysis,
+        plan,
+    )
+
+    try:
+        pd.testing.assert_frame_equal(
+            df,
+            snapshot,
+            check_dtype=True,
+            check_exact=True,
+            check_index_type=True,
+            check_column_type=True,
+            check_names=True,
+            check_like=False,
+        )
+
+    except AssertionError as exc:
+        raise DatetimeSafetyError(
+            "Original source DataFrame was modified."
+        ) from exc
+
+    return converted, analysis, plan
