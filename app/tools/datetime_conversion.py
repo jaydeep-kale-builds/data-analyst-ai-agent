@@ -3425,3 +3425,941 @@ def validate_datetime_plan_structure(
         analysis,
         plan,
     )
+
+
+def validate_datetime_source_contract(
+    df: pd.DataFrame,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+    *,
+    column: str,
+    date_format: str | None = None,
+    errors: DatetimeErrorPolicy = "raise",
+    utc: bool = False,
+) -> pd.Series:
+    """Validate datetime evidence against the requested source contract.
+
+    The DataFrame and explicit conversion arguments are authoritative.
+    Analysis and storage plan metadata must agree with these inputs.
+
+    This function validates structure, source identity, conversion
+    policy, source dtype and observation count.
+
+    Individual source observations, coercion origins, epoch values
+    and storage resolution are verified by subsequent validators.
+
+    The returned Series must be treated as read-only by callers.
+    """
+    validate_datetime_plan_structure(
+        analysis,
+        plan,
+    )
+
+    source = validate_datetime_column(
+        df,
+        column,
+        date_format=date_format,
+        errors=errors,
+        utc=utc,
+    )
+
+    if analysis.column != column or plan.column != column:
+        raise DatetimeSafetyError(
+            "Datetime evidence column does not match "
+            "the requested source column."
+        )
+
+    if analysis.date_format != date_format:
+        raise DatetimeSafetyError(
+            "Datetime analysis format does not match "
+            "the requested date format."
+        )
+
+    if analysis.errors != errors:
+        raise DatetimeSafetyError(
+            "Datetime analysis error policy does not match "
+            "the requested error policy."
+        )
+
+    if analysis.utc != utc or plan.utc != utc:
+        raise DatetimeSafetyError(
+            "Datetime evidence UTC policy does not match "
+            "the requested UTC policy."
+        )
+
+    if analysis.source_dtype != str(source.dtype):
+        raise DatetimeSafetyError(
+            "Datetime analysis source dtype does not match "
+            "the actual source dtype."
+        )
+
+    actual_count = len(source)
+
+    if (
+        analysis.total_count != actual_count
+        or plan.total_count != actual_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime evidence observation count does not "
+            "match the actual source observation count."
+        )
+
+    return source
+
+
+@dataclass(frozen=True, slots=True)
+class DatetimeSourceEvidence:
+    """Independently reconstructed datetime source evidence.
+
+    Positions refer to zero-based observation positions,
+    not DataFrame index labels.
+
+    Counts are derived from immutable positional evidence
+    rather than stored as redundant independent fields.
+
+    Construction alone does not establish source correctness.
+    Evidence must originate from the verified extraction path.
+    """
+
+    column: str
+    source_dtype: str
+    date_format: str | None
+    errors: DatetimeErrorPolicy
+    utc: bool
+
+    parsed_values: tuple[ParsedDatetimeValue, ...]
+
+    original_missing_positions: tuple[int, ...]
+    coerced_positions: tuple[int, ...]
+
+    date_positions: tuple[int, ...]
+    datetime_positions: tuple[int, ...]
+
+    naive_positions: tuple[int, ...]
+    aware_positions: tuple[int, ...]
+
+    timezone_offsets: tuple[int, ...]
+
+    @property
+    def total_count(self) -> int:
+        """Return the total number of source observations."""
+        return len(self.parsed_values)
+
+    @property
+    def original_missing_count(self) -> int:
+        """Return the number of originally missing observations."""
+        return len(self.original_missing_positions)
+
+    @property
+    def invalid_count(self) -> int:
+        """Return the number of coerced parsing failures."""
+        return len(self.coerced_positions)
+
+    @property
+    def date_count(self) -> int:
+        """Return the number of valid date-only observations."""
+        return len(self.date_positions)
+
+    @property
+    def datetime_count(self) -> int:
+        """Return the number of valid datetime observations."""
+        return len(self.datetime_positions)
+
+    @property
+    def valid_count(self) -> int:
+        """Return the number of valid parsed observations."""
+        return self.date_count + self.datetime_count
+
+    @property
+    def naive_count(self) -> int:
+        """Return the number of timezone-naive observations."""
+        return len(self.naive_positions)
+
+    @property
+    def aware_count(self) -> int:
+        """Return the number of timezone-aware observations."""
+        return len(self.aware_positions)
+
+    @property
+    def non_missing_count(self) -> int:
+        """Return the number of originally nonmissing observations."""
+        return self.total_count - self.original_missing_count
+
+    @property
+    def projected_missing_count(self) -> int:
+        """Return the number of missing observations after coercion."""
+        return self.original_missing_count + self.invalid_count
+
+    @property
+    def missing_positions(self) -> tuple[int, ...]:
+        """Return all missing positions in source observation order."""
+        return tuple(
+            sorted(
+                self.original_missing_positions
+                + self.coerced_positions
+            )
+        )
+
+
+def extract_independent_datetime_source_evidence(
+    source: pd.Series,
+    *,
+    date_format: str | None = None,
+    errors: DatetimeErrorPolicy = "raise",
+    utc: bool = False,
+) -> DatetimeSourceEvidence:
+    """Reconstruct datetime evidence directly from source observations.
+
+    This function does not consume column analysis or storage plans.
+
+    Scalar parsing semantics are shared with the conversion engine,
+    but observation classification and evidence aggregation are
+    performed independently.
+
+    The source Series is treated as read-only.
+    """
+    if not isinstance(source, pd.Series):
+        raise DatetimeSafetyError(
+            "Datetime source must be a pandas Series."
+        )
+
+    if type(source.name) is not str or not source.name.strip():
+        raise DatetimeSafetyError(
+            "Datetime source must have a nonblank string name."
+        )
+
+    if source.empty:
+        raise DatetimeSafetyError(
+            "Datetime source must not be empty."
+        )
+
+    if type(errors) is not str or errors not in (
+        "raise",
+        "coerce",
+    ):
+        raise DatetimeSafetyError(
+            "Unsupported datetime source error policy."
+        )
+
+    if type(utc) is not bool:
+        raise DatetimeSafetyError(
+            "Datetime source UTC policy must be a Boolean."
+        )
+
+    validate_datetime_format(date_format)
+
+    parsed_values = []
+
+    original_missing_positions = []
+    coerced_positions = []
+
+    date_positions = []
+    datetime_positions = []
+
+    naive_positions = []
+    aware_positions = []
+
+    timezone_offsets = set()
+
+    for position, observation in enumerate(source):
+
+        try:
+            parsed = parse_datetime_scalar(
+                observation,
+                date_format=date_format,
+            )
+
+        except DatetimeParsingError as exc:
+
+            if errors == "raise":
+                raise DatetimeParsingError(
+                    f"Datetime source parsing failed "
+                    f"at position {position}: {exc}"
+                ) from exc
+
+            coerced_positions.append(position)
+
+            parsed_values.append(
+                ParsedDatetimeValue(
+                    kind="missing",
+                    value=None,
+                )
+            )
+
+            continue
+
+        except DatetimeSafetyError as exc:
+
+            raise DatetimeSafetyError(
+                f"Datetime source safety violation "
+                f"at position {position}: {exc}"
+            ) from exc
+
+        if type(parsed) is not ParsedDatetimeValue:
+            raise DatetimeSafetyError(
+                f"Invalid parsed source evidence "
+                f"at position {position}."
+            )
+
+        if type(parsed.kind) is not str or parsed.kind not in (
+            "missing",
+            "date",
+            "datetime",
+        ):
+            raise DatetimeSafetyError(
+                f"Invalid parsed source classification "
+                f"at position {position}."
+            )
+
+        if parsed.kind == "missing":
+
+            if parsed.value is not None:
+                raise DatetimeSafetyError(
+                    f"Invalid missing source evidence "
+                    f"at position {position}."
+                )
+
+            original_missing_positions.append(position)
+            parsed_values.append(parsed)
+
+            continue
+
+        if type(parsed.value) is not pd.Timestamp:
+            raise DatetimeSafetyError(
+                f"Invalid source timestamp "
+                f"at position {position}."
+            )
+
+        _, offset = native_datetime_epoch_nanoseconds(
+            parsed.value
+        )
+
+        if parsed.kind == "date":
+
+            if offset is not None or any((
+                parsed.value.hour,
+                parsed.value.minute,
+                parsed.value.second,
+                parsed.value.microsecond,
+                parsed.value.nanosecond,
+            )):
+                raise DatetimeSafetyError(
+                    f"Invalid date-only source evidence "
+                    f"at position {position}."
+                )
+
+            date_positions.append(position)
+
+        else:
+            datetime_positions.append(position)
+
+        if offset is None:
+            naive_positions.append(position)
+
+        else:
+            aware_positions.append(position)
+            timezone_offsets.add(offset)
+
+        parsed_values.append(parsed)
+
+    evidence = DatetimeSourceEvidence(
+        column=source.name,
+        source_dtype=str(source.dtype),
+        date_format=date_format,
+        errors=errors,
+        utc=utc,
+        parsed_values=tuple(parsed_values),
+        original_missing_positions=tuple(
+            original_missing_positions
+        ),
+        coerced_positions=tuple(coerced_positions),
+        date_positions=tuple(date_positions),
+        datetime_positions=tuple(datetime_positions),
+        naive_positions=tuple(naive_positions),
+        aware_positions=tuple(aware_positions),
+        timezone_offsets=tuple(sorted(timezone_offsets)),
+    )
+
+    if evidence.total_count != len(source):
+        raise DatetimeSafetyError(
+            "Datetime source observation count was not preserved."
+        )
+
+    if evidence.non_missing_count == 0:
+        raise DatetimeSafetyError(
+            "Datetime source contains only missing observations."
+        )
+
+    if evidence.valid_count == 0:
+        raise DatetimeSafetyError(
+            "Datetime source contains no valid observations."
+        )
+
+    if (
+        evidence.valid_count
+        + evidence.original_missing_count
+        + evidence.invalid_count
+        != evidence.total_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime source observation counts are inconsistent."
+        )
+
+    if (
+        evidence.naive_count + evidence.aware_count
+        != evidence.valid_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime source timezone counts are inconsistent."
+        )
+
+    validate_datetime_timezone_compatibility(
+        naive_count=evidence.naive_count,
+        aware_count=evidence.aware_count,
+        timezone_offsets=evidence.timezone_offsets,
+        utc=utc,
+    )
+
+    return evidence
+
+
+def validate_datetime_source_metadata_and_counts(
+    evidence: DatetimeSourceEvidence,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Compare conversion metadata and counts with source evidence.
+
+    The evidence must originate from the independent source
+    extraction path.
+
+    This validator checks metadata, observation counts and
+    distinct source timezone offsets. It does not establish
+    positional observation identity or storage tick correctness.
+    """
+    if type(evidence) is not DatetimeSourceEvidence:
+        raise DatetimeSafetyError(
+            "Invalid independent datetime source evidence."
+        )
+
+    if type(analysis) is not DatetimeColumnAnalysis:
+        raise DatetimeSafetyError(
+            "Invalid datetime column analysis."
+        )
+
+    if type(plan) is not DatetimeStoragePlan:
+        raise DatetimeSafetyError(
+            "Invalid datetime storage plan."
+        )
+
+    analysis_metadata_fields = (
+        "column",
+        "source_dtype",
+        "date_format",
+        "errors",
+        "utc",
+    )
+
+    plan_metadata_fields = (
+        "column",
+        "utc",
+    )
+
+    for field in analysis_metadata_fields:
+
+        expected = getattr(evidence, field)
+        actual = getattr(analysis, field)
+
+        if (
+            type(actual) is not type(expected)
+            or actual != expected
+        ):
+            raise DatetimeSafetyError(
+                f"Datetime analysis metadata mismatch: {field}."
+            )
+
+    for field in plan_metadata_fields:
+
+        expected = getattr(evidence, field)
+        actual = getattr(plan, field)
+
+        if (
+            type(actual) is not type(expected)
+            or actual != expected
+        ):
+            raise DatetimeSafetyError(
+                f"Datetime storage plan metadata mismatch: {field}."
+            )
+
+    shared_count_fields = (
+        "total_count",
+        "valid_count",
+        "original_missing_count",
+        "invalid_count",
+    )
+
+    analysis_count_fields = (
+        "date_count",
+        "datetime_count",
+        "naive_count",
+        "aware_count",
+    )
+
+    for field in shared_count_fields:
+
+        expected = getattr(evidence, field)
+
+        analysis_count = getattr(analysis, field)
+        plan_count = getattr(plan, field)
+
+        if (
+            type(analysis_count) is not int
+            or analysis_count != expected
+        ):
+            raise DatetimeSafetyError(
+                f"Datetime analysis count mismatch: {field}."
+            )
+
+        if (
+            type(plan_count) is not int
+            or plan_count != expected
+        ):
+            raise DatetimeSafetyError(
+                f"Datetime storage plan count mismatch: {field}."
+            )
+
+    for field in analysis_count_fields:
+
+        expected = getattr(evidence, field)
+        actual = getattr(analysis, field)
+
+        if type(actual) is not int or actual != expected:
+            raise DatetimeSafetyError(
+                f"Datetime analysis count mismatch: {field}."
+            )
+
+    if (
+        type(analysis.projected_missing_count) is not int
+        or analysis.projected_missing_count
+        != evidence.projected_missing_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime analysis projected missing count mismatch."
+        )
+
+    if (
+        type(plan.missing_count) is not int
+        or plan.missing_count
+        != evidence.projected_missing_count
+    ):
+        raise DatetimeSafetyError(
+            "Datetime storage plan missing count mismatch."
+        )
+
+    positional_count_checks = (
+        (
+            analysis.parsed_values,
+            evidence.total_count,
+            "Datetime analysis parsed values count mismatch.",
+        ),
+        (
+            analysis.coerced_positions,
+            evidence.invalid_count,
+            "Datetime analysis coerced positions count mismatch.",
+        ),
+        (
+            plan.coerced_positions,
+            evidence.invalid_count,
+            "Datetime storage plan coerced positions count mismatch.",
+        ),
+        (
+            plan.missing_positions,
+            evidence.projected_missing_count,
+            "Datetime storage plan missing count mismatch.",
+        ),
+    )
+
+    for container, expected_count, message in positional_count_checks:
+
+        if (
+            type(container) is not tuple
+            or len(container) != expected_count
+        ):
+            raise DatetimeSafetyError(message)
+
+    if (
+        type(analysis.timezone_offsets) is not tuple
+        or any(
+            type(offset) is not int
+            for offset in analysis.timezone_offsets
+        )
+        or analysis.timezone_offsets
+        != evidence.timezone_offsets
+    ):
+        raise DatetimeSafetyError(
+            "Datetime analysis source timezone offsets mismatch."
+        )
+
+
+def validate_datetime_source_positions(
+    evidence: DatetimeSourceEvidence,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Verify missing and coercion origins against source evidence.
+
+    Validate independently extracted positional evidence before
+    comparing it with the primary analysis and storage plan.
+
+    This function does not reparse source observations or verify
+    timestamp values and mathematical storage tick correctness.
+    """
+
+    if type(evidence) is not DatetimeSourceEvidence:
+        raise DatetimeSafetyError(
+            "Invalid independent datetime source evidence."
+        )
+
+    if type(evidence.parsed_values) is not tuple:
+        raise DatetimeSafetyError(
+            "Source parsed datetime observations must be a tuple."
+        )
+
+    total_count = len(evidence.parsed_values)
+
+    validate_datetime_count(
+        "Source observation count",
+        total_count,
+        positive=True,
+    )
+
+    source_position_groups = (
+        (
+            "Source originally missing positions",
+            evidence.original_missing_positions,
+        ),
+        (
+            "Source coerced positions",
+            evidence.coerced_positions,
+        ),
+    )
+
+    for name, positions in source_position_groups:
+
+        if type(positions) is not tuple:
+            raise DatetimeSafetyError(
+                f"{name} must be a tuple."
+            )
+
+        validate_datetime_positions(
+            name,
+            positions,
+            total_count=total_count,
+            expected_count=len(positions),
+        )
+
+    original_missing = set(
+        evidence.original_missing_positions
+    )
+
+    coerced = set(
+        evidence.coerced_positions
+    )
+
+    if not original_missing.isdisjoint(coerced):
+        raise DatetimeSafetyError(
+            "Source original missing and coerced positions overlap."
+        )
+
+    expected_missing = original_missing | coerced
+
+    observed_missing_positions = []
+
+    for position, parsed in enumerate(
+        evidence.parsed_values
+    ):
+
+        if type(parsed) is not ParsedDatetimeValue:
+            raise DatetimeSafetyError(
+                f"Invalid source parsed observation "
+                f"at position {position}."
+            )
+
+        if (
+            type(parsed.kind) is not str
+            or parsed.kind not in (
+                "missing",
+                "date",
+                "datetime",
+            )
+        ):
+            raise DatetimeSafetyError(
+                f"Invalid source parsed observation kind "
+                f"at position {position}."
+            )
+
+        if parsed.kind == "missing":
+
+            if parsed.value is not None:
+                raise DatetimeSafetyError(
+                    f"Source missing observation contains "
+                    f"a value at position {position}."
+                )
+
+            observed_missing_positions.append(position)
+
+        elif type(parsed.value) is not pd.Timestamp:
+            raise DatetimeSafetyError(
+                f"Source valid observation must contain "
+                f"a Timestamp at position {position}."
+            )
+
+    if set(observed_missing_positions) != expected_missing:
+        raise DatetimeSafetyError(
+            "Source parsed missing position evidence mismatch."
+        )
+
+    source_missing_positions = tuple(
+        observed_missing_positions
+    )
+
+    validate_datetime_source_metadata_and_counts(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    validate_datetime_plan_positions(
+        analysis,
+        plan,
+    )
+
+    if plan.missing_positions != source_missing_positions:
+        raise DatetimeSafetyError(
+            "Datetime source missing position identity mismatch."
+        )
+
+    if analysis.coerced_positions != evidence.coerced_positions:
+        raise DatetimeSafetyError(
+            "Datetime analysis source coercion origin mismatch."
+        )
+
+    # The structural validator has already established that
+    # analysis and plan coercion positions are identical.
+
+    planned_coerced = set(
+        plan.coerced_positions
+    )
+
+    planned_original_missing = tuple(
+        position
+        for position in plan.missing_positions
+        if position not in planned_coerced
+    )
+
+    if (
+        planned_original_missing
+        != evidence.original_missing_positions
+    ):
+        raise DatetimeSafetyError(
+            "Datetime source original missing origin mismatch."
+        )
+
+
+def extract_datetime_observation_identity(
+    parsed: object,
+) -> tuple[DatetimeKind, int | None, int | None]:
+    """Return the exact semantic identity of a parsed observation.
+
+    Identity consists of the observation kind, exact epoch
+    nanoseconds and original UTC offset in minutes.
+
+    Lossless differences in internal timestamp resolution
+    do not affect identity.
+
+    Raises:
+        DatetimeSafetyError: If the observation or its
+            datetime evidence violates the identity contract.
+    """
+
+    if type(parsed) is not ParsedDatetimeValue:
+        raise DatetimeSafetyError(
+            "Invalid parsed observation."
+        )
+
+    kind = parsed.kind
+
+    if (
+        type(kind) is not str
+        or kind not in ("missing", "date", "datetime")
+    ):
+        raise DatetimeSafetyError(
+            "Invalid observation kind."
+        )
+
+    value = parsed.value
+
+    if kind == "missing":
+
+        if value is not None:
+            raise DatetimeSafetyError(
+                "Missing observation contains a value."
+            )
+
+        return ("missing", None, None)
+
+    if type(value) is not pd.Timestamp:
+        raise DatetimeSafetyError(
+            "Valid observation requires a Timestamp."
+        )
+
+    epoch, offset = native_datetime_epoch_nanoseconds(
+        value
+    )
+
+    if type(epoch) is not int:
+        raise DatetimeSafetyError(
+            "Invalid epoch evidence."
+        )
+
+    if offset is not None:
+
+        if (
+            type(offset) is not int
+            or not -1440 < offset < 1440
+        ):
+            raise DatetimeSafetyError(
+                "Invalid timezone offset evidence."
+            )
+
+    if kind == "date":
+
+        if offset is not None:
+            raise DatetimeSafetyError(
+                "Date-only observation cannot be timezone-aware."
+            )
+
+        if epoch % 86_400_000_000_000 != 0:
+            raise DatetimeSafetyError(
+                "Date-only observation must represent midnight."
+            )
+
+    return (
+        kind,
+        epoch,
+        offset,
+    )
+
+
+def validate_datetime_source_observations(
+    evidence: DatetimeSourceEvidence,
+    analysis: DatetimeColumnAnalysis,
+    plan: DatetimeStoragePlan,
+) -> None:
+    """Verify parsed observations against independent source evidence.
+
+    Observations are compared positionally using their exact
+    semantic kind, epoch nanoseconds and original UTC offset.
+
+    The function does not reparse source data, modify supplied
+    evidence or require identical internal timestamp resolutions.
+
+    Raises:
+        DatetimeSafetyError: If observation evidence is invalid
+            or any positional identity comparison fails.
+    """
+
+    if type(evidence) is not DatetimeSourceEvidence:
+        raise DatetimeSafetyError(
+            "Invalid independent datetime source evidence."
+        )
+
+    if type(analysis) is not DatetimeColumnAnalysis:
+        raise DatetimeSafetyError(
+            "Invalid datetime column analysis."
+        )
+
+    if type(plan) is not DatetimeStoragePlan:
+        raise DatetimeSafetyError(
+            "Invalid datetime storage plan."
+        )
+
+    expected_values = evidence.parsed_values
+    actual_values = analysis.parsed_values
+
+    if type(expected_values) is not tuple:
+        raise DatetimeSafetyError(
+            "Source parsed observations must be a tuple."
+        )
+
+    if type(actual_values) is not tuple:
+        raise DatetimeSafetyError(
+            "Analysis parsed observations must be a tuple."
+        )
+
+    if len(expected_values) != len(actual_values):
+        raise DatetimeSafetyError(
+            "Parsed observation count mismatch."
+        )
+
+    validate_datetime_source_positions(
+        evidence,
+        analysis,
+        plan,
+    )
+
+    for position, (expected, actual) in enumerate(
+        zip(
+            expected_values,
+            actual_values,
+            strict=True,
+        )
+    ):
+
+        try:
+
+            expected_identity = (
+                extract_datetime_observation_identity(
+                    expected
+                )
+            )
+
+        except DatetimeSafetyError as exc:
+
+            raise DatetimeSafetyError(
+                "Invalid source observation identity "
+                f"at position {position}: {exc}"
+            ) from exc
+
+        try:
+
+            actual_identity = (
+                extract_datetime_observation_identity(
+                    actual
+                )
+            )
+
+        except DatetimeSafetyError as exc:
+
+            raise DatetimeSafetyError(
+                "Invalid analysis observation identity "
+                f"at position {position}: {exc}"
+            ) from exc
+
+        if expected_identity[0] != actual_identity[0]:
+            raise DatetimeSafetyError(
+                "Observation semantic kind mismatch "
+                f"at position {position}."
+            )
+
+        if expected_identity[1] != actual_identity[1]:
+            raise DatetimeSafetyError(
+                "Observation epoch nanoseconds mismatch "
+                f"at position {position}."
+            )
+
+        if expected_identity[2] != actual_identity[2]:
+            raise DatetimeSafetyError(
+                "Observation timezone offset mismatch "
+                f"at position {position}."
+            )
