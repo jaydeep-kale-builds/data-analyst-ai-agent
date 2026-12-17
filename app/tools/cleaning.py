@@ -2390,3 +2390,1173 @@ from app.utils.timing import (
     start_timer,
     elapsed_milliseconds,
 )
+
+
+# ==================================================
+# COLUMN REMOVAL
+# ==================================================
+
+from app.schemas.cleaning import DropColumnsOperation
+
+
+def drop_columns(
+    df: pd.DataFrame,
+    operation: DropColumnsOperation,
+) -> tuple[pd.DataFrame, dict]:
+    """Remove explicitly selected columns without mutating the source."""
+
+    validate_cleaning_dataframe(df)
+
+    if type(operation) is not DropColumnsOperation:
+        raise DataCleaningError(
+            "Invalid drop columns operation."
+        )
+
+    try:
+        validated = DropColumnsOperation.model_validate(
+            dict(vars(operation)),
+            strict=True,
+        )
+    except ValueError as error:
+        raise DataCleaningError(
+            "Invalid drop columns configuration."
+        ) from error
+
+    if not df.columns.is_unique:
+        raise DataCleaningError(
+            "Column labels must be unique."
+        )
+
+    requested = validated.columns
+
+    if len(requested) != len(set(requested)):
+        raise DataCleaningError(
+            "Requested columns must be unique."
+        )
+
+    for column in requested:
+        if column not in df.columns:
+            raise DataCleaningError(
+                "Requested column does not exist."
+            )
+
+    columns_before = len(df.columns)
+    columns_removed = len(requested)
+
+    if columns_removed >= columns_before:
+        raise DataCleaningError(
+            "Cannot remove every column."
+        )
+
+    requested_set = set(requested)
+
+    retained_positions = [
+        position
+        for position, column in enumerate(df.columns)
+        if column not in requested_set
+    ]
+
+    expected = df.iloc[:, retained_positions]
+
+    cleaned = expected.copy(deep=True)
+
+    pd.testing.assert_frame_equal(
+        cleaned,
+        expected,
+        check_exact=True,
+        check_dtype=True,
+    )
+
+    rows_before, columns_before = df.shape
+    rows_after, columns_after = cleaned.shape
+
+    if rows_after != rows_before:
+        raise DataCleaningError(
+            "Column removal changed the row count."
+        )
+
+    if columns_before - columns_after != columns_removed:
+        raise DataCleaningError(
+            "Column removal count mismatch."
+        )
+
+    metadata = {
+        "operation": "drop_columns",
+        "columns": list(requested),
+        "rows_before": rows_before,
+        "rows_after": rows_after,
+        "columns_before": columns_before,
+        "columns_after": columns_after,
+        "columns_removed": columns_removed,
+        "removal_percentage": (
+            columns_removed / columns_before * 100.0
+        ),
+        "status": "completed",
+    }
+
+    return cleaned, metadata
+
+
+# ==================================================
+# TEXT CLEANING
+# ==================================================
+
+from app.schemas.cleaning import CleanTextOperation
+
+
+def _transform_cleaning_text(
+    value: str,
+    operation: CleanTextOperation,
+) -> str:
+    """Apply text transformations in a deterministic order."""
+
+    import re
+
+    if operation.strip_whitespace:
+        value = value.strip()
+
+    if operation.collapse_whitespace:
+        value = re.sub(r"\s+", " ", value)
+
+    if operation.case == "lower":
+        value = value.lower()
+
+    elif operation.case == "upper":
+        value = value.upper()
+
+    elif operation.case == "title":
+        value = value.title()
+
+    return value
+
+
+def clean_text(
+    df: pd.DataFrame,
+    operation: CleanTextOperation,
+) -> tuple[pd.DataFrame, dict]:
+    """Clean text while preserving missing values and source data."""
+
+    validate_cleaning_dataframe(df)
+
+    if type(operation) is not CleanTextOperation:
+        raise DataCleaningError(
+            "Invalid text cleaning operation."
+        )
+
+    try:
+        validated = CleanTextOperation.model_validate(
+            dict(vars(operation)),
+            strict=True,
+        )
+
+    except ValueError as error:
+        raise DataCleaningError(
+            "Invalid text cleaning configuration."
+        ) from error
+
+    if not df.columns.is_unique:
+        raise DataCleaningError(
+            "Column labels must be unique."
+        )
+
+    validate_target_column(df, validated.column)
+
+    original = df[validated.column]
+
+    if not isinstance(original, pd.Series):
+        raise DataCleaningError(
+            "Target column must resolve to one Series."
+        )
+
+    if not (
+        isinstance(original.dtype, pd.StringDtype)
+        or pd.api.types.is_object_dtype(original.dtype)
+    ):
+        raise DataCleaningError(
+            "Text cleaning requires a string or object column."
+        )
+
+    missing_mask = original.isna().to_numpy(dtype=bool)
+
+    transformed_values = []
+
+    values_changed = 0
+
+    for position, value in enumerate(original):
+
+        if missing_mask[position]:
+            transformed_values.append(value)
+            continue
+
+        if not isinstance(value, str):
+            raise DataCleaningError(
+                "Text cleaning does not support mixed non-string values."
+            )
+
+        transformed = _transform_cleaning_text(
+            value,
+            validated,
+        )
+
+        if transformed != value:
+            values_changed += 1
+
+        transformed_values.append(transformed)
+
+    try:
+        transformed_series = pd.Series(
+            transformed_values,
+            index=original.index,
+            name=original.name,
+            dtype=original.dtype,
+        )
+
+    except (TypeError, ValueError, OverflowError) as error:
+        raise DataCleaningError(
+            "Unable to preserve the target text dtype."
+        ) from error
+
+    if transformed_series.dtype != original.dtype:
+        raise DataCleaningError(
+            "Text cleaning changed the target dtype."
+        )
+
+    if not transformed_series.isna().equals(original.isna()):
+        raise DataCleaningError(
+            "Text cleaning changed the missing-value mask."
+        )
+
+    cleaned = df.copy(deep=True)
+
+    # Assign by position to preserve duplicate row indexes.
+    target_position = df.columns.get_loc(validated.column)
+
+    cleaned.isetitem(
+        target_position,
+        transformed_series,
+    )
+
+    pd.testing.assert_series_equal(
+        cleaned[validated.column],
+        transformed_series,
+        check_exact=True,
+        check_dtype=True,
+    )
+
+    if cleaned.shape != df.shape:
+        raise DataCleaningError(
+            "Text cleaning changed dataset dimensions."
+        )
+
+    if not cleaned.index.identical(df.index):
+        raise DataCleaningError(
+            "Text cleaning changed the row index."
+        )
+
+    missing_before = int(original.isna().sum())
+
+    missing_after = int(
+        cleaned[validated.column].isna().sum()
+    )
+
+    metadata = {
+        "operation": "clean_text",
+        "column": validated.column,
+        "strip_whitespace": validated.strip_whitespace,
+        "collapse_whitespace": validated.collapse_whitespace,
+        "case": validated.case,
+        "rows_before": len(df),
+        "rows_after": len(cleaned),
+        "missing_before": missing_before,
+        "missing_after": missing_after,
+        "values_changed": values_changed,
+        "dtype_before": str(original.dtype),
+        "dtype_after": str(cleaned[validated.column].dtype),
+        "status": (
+            "completed"
+            if values_changed > 0
+            else "no_change"
+        ),
+    }
+
+    return cleaned, metadata
+
+
+# ==================================================
+# EXPLICIT VALUE REPLACEMENT
+# ==================================================
+
+from app.schemas.cleaning import ReplaceValuesOperation
+
+
+def _replacement_storage_kind(
+    series: pd.Series,
+) -> str:
+    """Classify supported replacement storage types."""
+
+    dtype = series.dtype
+
+    if isinstance(dtype, pd.StringDtype):
+        return "string"
+
+    if pd.api.types.is_object_dtype(dtype):
+        return "object"
+
+    if is_bool_dtype(dtype):
+        return "boolean"
+
+    if is_integer_dtype(dtype):
+        return "integer"
+
+    if pd.api.types.is_float_dtype(dtype):
+        return "float"
+
+    raise DataCleaningError(
+        "Unsupported column dtype for explicit replacement."
+    )
+
+
+def _prepare_explicit_replacement(
+    series: pd.Series,
+    value,
+    storage_kind: str,
+):
+    """Prepare a replacement without implicit dtype conversion."""
+
+    if value is None:
+
+        if storage_kind == "object":
+            return None
+
+        if storage_kind == "string":
+            return series.dtype.na_value
+
+        if storage_kind == "float":
+
+            if isinstance(series.dtype, np.dtype):
+                return np.nan
+
+            return pd.NA
+
+        if storage_kind in ("integer", "boolean"):
+
+            if isinstance(series.dtype, np.dtype):
+                raise DataCleaningError(
+                    "Target dtype cannot represent missing values."
+                )
+
+            return pd.NA
+
+        raise DataCleaningError(
+            "Unsupported missing replacement."
+        )
+
+    value_kind = get_duplicate_scalar_kind(value)
+
+    if storage_kind == "object":
+        return value
+
+    if value_kind != storage_kind:
+        raise DataCleaningError(
+            "Replacement scalar type is incompatible "
+            "with the target dtype."
+        )
+
+    if storage_kind == "string":
+        return value
+
+    prepared = prepare_storage_value(
+        series,
+        value,
+    )
+
+    if storage_kind == "float":
+
+        if prepared != value:
+            raise DataCleaningError(
+                "Replacement would cause floating-point "
+                "precision loss."
+            )
+
+    return prepared
+
+
+def _replacement_scalar_equal(
+    left,
+    right,
+) -> bool:
+    """Compare supported scalars without cross-type equality."""
+
+    left_kind = get_duplicate_scalar_kind(left)
+    right_kind = get_duplicate_scalar_kind(right)
+
+    if left_kind != right_kind:
+        return False
+
+    if left_kind == "missing":
+        return True
+
+    if left_kind not in (
+        "string",
+        "integer",
+        "float",
+        "boolean",
+    ):
+        raise DataCleaningError(
+            "Unsupported scalar type for explicit replacement."
+        )
+
+    # Convert NumPy scalar wrappers to Python scalars.
+    # This avoids NumPy integer/float comparison coercion.
+
+    if isinstance(left, np.generic):
+        left = left.item()
+
+    if isinstance(right, np.generic):
+        right = right.item()
+
+    return bool(left == right)
+
+
+def replace_values(
+    df: pd.DataFrame,
+    operation: ReplaceValuesOperation,
+) -> tuple[pd.DataFrame, dict]:
+    """Replace exact scalar values without changing target dtype."""
+
+    validate_cleaning_dataframe(df)
+
+    if type(operation) is not ReplaceValuesOperation:
+        raise DataCleaningError(
+            "Invalid value replacement operation."
+        )
+
+    if set(vars(operation)) != set(
+        ReplaceValuesOperation.model_fields
+    ):
+        raise DataCleaningError(
+            "Invalid value replacement operation fields."
+        )
+
+    try:
+        validated = ReplaceValuesOperation.model_validate(
+            dict(vars(operation)),
+            strict=True,
+        )
+
+    except ValueError as error:
+        raise DataCleaningError(
+            "Invalid value replacement configuration."
+        ) from error
+
+    validate_target_column(
+        df,
+        validated.column,
+    )
+
+    original = df[validated.column]
+
+    if not isinstance(original, pd.Series):
+        raise DataCleaningError(
+            "Target column must resolve to one Series."
+        )
+
+    storage_kind = _replacement_storage_kind(
+        original
+    )
+
+    old_kind = get_duplicate_scalar_kind(
+        validated.old_value
+    )
+
+    if (
+        storage_kind != "object"
+        and old_kind != storage_kind
+    ):
+        raise DataCleaningError(
+            "Old value type is incompatible "
+            "with the target dtype."
+        )
+
+    storage_value = _prepare_explicit_replacement(
+        original,
+        validated.new_value,
+        storage_kind,
+    )
+
+    missing_mask = original.isna().to_numpy(
+        dtype=bool
+    )
+
+    match_mask = np.zeros(
+        len(original),
+        dtype=bool,
+    )
+
+    replacement_values = []
+
+    for position, value in enumerate(original):
+
+        if missing_mask[position]:
+            replacement_values.append(value)
+            continue
+
+        value_kind = get_duplicate_scalar_kind(value)
+
+        if value_kind not in (
+            "string",
+            "integer",
+            "float",
+            "boolean",
+        ):
+            raise DataCleaningError(
+                "Target column contains unsupported scalar values."
+            )
+
+        if _replacement_scalar_equal(
+            value,
+            validated.old_value,
+        ):
+            match_mask[position] = True
+            replacement_values.append(storage_value)
+
+        else:
+            replacement_values.append(value)
+
+    values_replaced = int(match_mask.sum())
+
+    try:
+        transformed = pd.Series(
+            replacement_values,
+            index=original.index,
+            name=original.name,
+            dtype=original.dtype,
+        )
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError,
+        FloatingPointError,
+        RuntimeWarning,
+    ) as error:
+        raise DataCleaningError(
+            "Unable to preserve replacement storage dtype."
+        ) from error
+
+    if transformed.dtype != original.dtype:
+        raise DataCleaningError(
+            "Replacement changed the target dtype."
+        )
+
+    expected_missing_mask = missing_mask.copy()
+
+    if validated.new_value is None:
+        expected_missing_mask |= match_mask
+
+    actual_missing_mask = transformed.isna().to_numpy(
+        dtype=bool
+    )
+
+    if not np.array_equal(
+        actual_missing_mask,
+        expected_missing_mask,
+    ):
+        raise DataCleaningError(
+            "Replacement produced unexpected missing values."
+        )
+
+    cleaned = df.copy(deep=True)
+
+    target_position = df.columns.get_loc(
+        validated.column
+    )
+
+    # Preserve the explicitly constructed Series dtype.
+    # Do not extract .array during assignment.
+
+    cleaned.isetitem(
+        target_position,
+        transformed,
+    )
+
+    actual = cleaned[validated.column]
+
+    if actual.dtype != original.dtype:
+        raise DataCleaningError(
+            "DataFrame assignment changed the target dtype."
+        )
+
+    if cleaned.shape != df.shape:
+        raise DataCleaningError(
+            "Replacement changed dataset dimensions."
+        )
+
+    if not cleaned.index.identical(df.index):
+        raise DataCleaningError(
+            "Replacement changed the row index."
+        )
+
+    if not cleaned.columns.identical(df.columns):
+        raise DataCleaningError(
+            "Replacement changed column labels."
+        )
+
+    if not np.array_equal(
+        actual.isna().to_numpy(dtype=bool),
+        expected_missing_mask,
+    ):
+        raise DataCleaningError(
+            "Stored replacement missing mask is invalid."
+        )
+
+    for position, value in enumerate(actual):
+
+        if missing_mask[position]:
+
+            if storage_kind == "object":
+
+                source_value = original.iloc[position]
+
+                if source_value is None:
+
+                    if value is not None:
+                        raise DataCleaningError(
+                            "Existing None sentinel changed."
+                        )
+
+                elif source_value is pd.NA:
+
+                    if value is not pd.NA:
+                        raise DataCleaningError(
+                            "Existing pd.NA sentinel changed."
+                        )
+
+                elif source_value is pd.NaT:
+
+                    if value is not pd.NaT:
+                        raise DataCleaningError(
+                            "Existing pd.NaT sentinel changed."
+                        )
+
+                elif type(value) is not type(source_value):
+                    raise DataCleaningError(
+                        "Existing missing scalar type changed."
+                    )
+
+            continue
+
+        if match_mask[position]:
+
+            if validated.new_value is None:
+
+                if not pd.isna(value):
+                    raise DataCleaningError(
+                        "Missing replacement was not stored."
+                    )
+
+                if storage_kind == "object" and value is not None:
+                    raise DataCleaningError(
+                        "Object missing replacement was not preserved."
+                    )
+
+            elif not _replacement_scalar_equal(
+                value,
+                storage_value,
+            ):
+                raise DataCleaningError(
+                    "Stored replacement differs from expected value."
+                )
+
+        elif not _replacement_scalar_equal(
+            value,
+            original.iloc[position],
+        ):
+            raise DataCleaningError(
+                "Replacement modified an untargeted observation."
+            )
+
+    metadata = {
+        "operation": "replace_values",
+        "column": validated.column,
+        "rows_before": len(df),
+        "rows_after": len(cleaned),
+        "missing_before": int(missing_mask.sum()),
+        "missing_after": int(expected_missing_mask.sum()),
+        "values_replaced": values_replaced,
+        "replacement_with_missing": (
+            validated.new_value is None
+        ),
+        "dtype_before": str(original.dtype),
+        "dtype_after": str(actual.dtype),
+        "status": (
+            "completed"
+            if values_replaced > 0
+            else "no_change"
+        ),
+    }
+
+    return cleaned, metadata
+
+
+# ==================================================
+# INFINITY HANDLING
+# ==================================================
+
+from app.schemas.cleaning import HandleInfinityOperation
+
+
+def _build_infinity_masks(
+    series: pd.Series,
+    storage_kind: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build positional infinity and missing-value masks."""
+
+    if storage_kind not in (
+        "float",
+        "integer",
+        "object",
+    ):
+        raise DataCleaningError(
+            "Infinity handling requires numeric storage."
+        )
+
+    missing = series.isna().to_numpy(dtype=bool)
+
+    positive = np.zeros(len(series), dtype=bool)
+    negative = np.zeros(len(series), dtype=bool)
+
+    for position, value in enumerate(series):
+
+        if missing[position]:
+            continue
+
+        scalar_kind = get_duplicate_scalar_kind(value)
+
+        if scalar_kind not in ("integer", "float"):
+            raise DataCleaningError(
+                "Infinity handling requires numeric scalar values."
+            )
+
+        if scalar_kind == "integer":
+            continue
+
+        if np.isposinf(value):
+            positive[position] = True
+
+        elif np.isneginf(value):
+            negative[position] = True
+
+    if np.any(positive & negative):
+        raise DataCleaningError(
+            "Infinity masks overlap."
+        )
+
+    if np.any((positive | negative) & missing):
+        raise DataCleaningError(
+            "Infinity and missing masks overlap."
+        )
+
+    return positive, negative, missing
+
+
+def _prepare_infinity_constant(
+    series: pd.Series,
+    value,
+    storage_kind: str,
+):
+    """Prepare a finite and exactly representable constant."""
+
+    if type(value) not in (int, float):
+        raise DataCleaningError(
+            "Infinity replacement requires a numeric constant."
+        )
+
+    if type(value) is float and not np.isfinite(value):
+        raise DataCleaningError(
+            "Infinity replacement constant must be finite."
+        )
+
+    if storage_kind == "float" and type(value) is int:
+
+        try:
+            converted = float(value)
+
+        except (OverflowError, ValueError) as error:
+            raise DataCleaningError(
+                "Infinity replacement exceeds floating-point limits."
+            ) from error
+
+        if (
+            not np.isfinite(converted)
+            or int(converted) != value
+        ):
+            raise DataCleaningError(
+                "Infinity replacement would lose integer precision."
+            )
+
+        value = converted
+
+    return _prepare_explicit_replacement(
+        series,
+        value,
+        storage_kind,
+    )
+
+
+def handle_infinity(
+    df: pd.DataFrame,
+    operation: HandleInfinityOperation,
+) -> tuple[pd.DataFrame, dict]:
+    """Handle positive and negative infinity without dtype coercion."""
+
+    validate_cleaning_dataframe(df)
+
+    if type(operation) is not HandleInfinityOperation:
+        raise DataCleaningError(
+            "Invalid infinity handling operation."
+        )
+
+    if set(vars(operation)) != set(
+        HandleInfinityOperation.model_fields
+    ):
+        raise DataCleaningError(
+            "Invalid infinity operation fields."
+        )
+
+    try:
+        validated = HandleInfinityOperation.model_validate(
+            dict(vars(operation)),
+            strict=True,
+        )
+
+    except ValueError as error:
+        raise DataCleaningError(
+            "Invalid infinity handling configuration."
+        ) from error
+
+    validate_target_column(
+        df,
+        validated.column,
+    )
+
+    original = df[validated.column]
+
+    if not isinstance(original, pd.Series):
+        raise DataCleaningError(
+            "Target column must resolve to one Series."
+        )
+
+    storage_kind = _replacement_storage_kind(original)
+
+    positive, negative, missing = _build_infinity_masks(
+        original,
+        storage_kind,
+    )
+
+    infinity_mask = positive | negative
+
+    positive_count = int(positive.sum())
+    negative_count = int(negative.sum())
+    infinity_before = int(infinity_mask.sum())
+
+    strategy = validated.strategy
+
+    values_replaced = 0
+    rows_removed = 0
+
+    expected_missing = missing.copy()
+
+    retained_positions = np.arange(
+        len(df),
+        dtype=np.intp,
+    )
+
+    storage_value = None
+
+    if strategy == "replace_with_constant":
+
+        storage_value = _prepare_infinity_constant(
+            original,
+            validated.value,
+            storage_kind,
+        )
+
+    elif (
+        strategy == "replace_with_missing"
+        and infinity_before > 0
+    ):
+
+        storage_value = _prepare_explicit_replacement(
+            original,
+            None,
+            storage_kind,
+        )
+
+    if infinity_before == 0:
+
+        cleaned = df.copy(deep=True)
+
+    elif strategy == "drop_rows":
+
+        retained_positions = np.flatnonzero(
+            ~infinity_mask
+        )
+
+        if len(retained_positions) == 0:
+            raise DataCleaningError(
+                "Infinity handling would remove every row."
+            )
+
+        cleaned = df.iloc[
+            retained_positions
+        ].copy(deep=True)
+
+        rows_removed = infinity_before
+
+        expected_missing = missing[
+            retained_positions
+        ]
+
+    else:
+
+        transformed_values = [
+            storage_value if infinity_mask[position] else value
+            for position, value in enumerate(original)
+        ]
+
+        try:
+
+            transformed = pd.Series(
+                transformed_values,
+                index=original.index,
+                name=original.name,
+                dtype=original.dtype,
+            )
+
+        except (
+            TypeError,
+            ValueError,
+            OverflowError,
+            FloatingPointError,
+            RuntimeWarning,
+        ) as error:
+
+            raise DataCleaningError(
+                "Unable to preserve infinity replacement dtype."
+            ) from error
+
+        if transformed.dtype != original.dtype:
+            raise DataCleaningError(
+                "Infinity replacement changed the target dtype."
+            )
+
+        cleaned = df.copy(deep=True)
+
+        target_position = df.columns.get_loc(
+            validated.column
+        )
+
+        # Assign the explicitly typed Series, not its array.
+        cleaned.isetitem(
+            target_position,
+            transformed,
+        )
+
+        values_replaced = infinity_before
+
+        if strategy == "replace_with_missing":
+            expected_missing |= infinity_mask
+
+    # --------------------------------------------------
+    # Verify the complete transformation.
+    # --------------------------------------------------
+
+    actual = cleaned[validated.column]
+
+    if not cleaned.columns.identical(df.columns):
+        raise DataCleaningError(
+            "Infinity handling changed column labels."
+        )
+
+    if not cleaned.dtypes.equals(df.dtypes):
+        raise DataCleaningError(
+            "Infinity handling changed dataset dtypes."
+        )
+
+    if cleaned.shape != (
+        len(df) - rows_removed,
+        df.shape[1],
+    ):
+        raise DataCleaningError(
+            "Infinity handling produced invalid dimensions."
+        )
+
+    expected_index = df.index.take(
+        retained_positions
+    )
+
+    # Preserve RangeIndex and other specialized index types
+    # when no rows are removed.
+    if rows_removed == 0:
+        expected_index = df.index
+
+    if not cleaned.index.identical(expected_index):
+        raise DataCleaningError(
+            "Infinity handling changed retained row indices."
+        )
+
+    after_positive, after_negative, actual_missing = (
+        _build_infinity_masks(
+            actual,
+            storage_kind,
+        )
+    )
+
+    infinity_after = int(
+        (after_positive | after_negative).sum()
+    )
+
+    if infinity_after != 0:
+        raise DataCleaningError(
+            "Infinity values remain after cleaning."
+        )
+
+    if not np.array_equal(
+        actual_missing,
+        expected_missing,
+    ):
+        raise DataCleaningError(
+            "Infinity handling changed the expected missing mask."
+        )
+
+    for output_position, source_position in enumerate(
+        retained_positions
+    ):
+
+        value = actual.iloc[output_position]
+
+        source_value = original.iloc[source_position]
+
+        if missing[source_position]:
+
+            if storage_kind == "object":
+
+                if source_value is None:
+                    preserved = value is None
+
+                elif source_value is pd.NA:
+                    preserved = value is pd.NA
+
+                elif source_value is pd.NaT:
+                    preserved = value is pd.NaT
+
+                else:
+                    preserved = (
+                        type(value) is type(source_value)
+                        and bool(pd.isna(value))
+                    )
+
+                if not preserved:
+                    raise DataCleaningError(
+                        "Existing object missing sentinel changed."
+                    )
+
+            continue
+
+        if infinity_mask[source_position]:
+
+            if strategy == "replace_with_missing":
+
+                if not pd.isna(value):
+                    raise DataCleaningError(
+                        "Infinity missing replacement was not stored."
+                    )
+
+                if storage_kind == "object" and value is not None:
+                    raise DataCleaningError(
+                        "Object missing replacement was not preserved."
+                    )
+
+            elif strategy == "replace_with_constant":
+
+                if not _replacement_scalar_equal(
+                    value,
+                    storage_value,
+                ):
+                    raise DataCleaningError(
+                        "Stored infinity replacement is incorrect."
+                    )
+
+        else:
+
+            if not _replacement_scalar_equal(
+                value,
+                source_value,
+            ):
+                raise DataCleaningError(
+                    "Infinity handling modified a finite observation."
+                )
+
+            if (
+                storage_kind == "object"
+                and type(value) is not type(source_value)
+            ):
+                raise DataCleaningError(
+                    "Infinity handling changed a retained scalar type."
+                )
+
+    if rows_removed:
+
+        expected = df.iloc[retained_positions]
+
+        pd.testing.assert_frame_equal(
+            cleaned,
+            expected,
+            check_exact=True,
+            check_dtype=True,
+        )
+
+    else:
+
+        target_position = df.columns.get_loc(
+            validated.column
+        )
+
+        other_positions = [
+            position
+            for position in range(df.shape[1])
+            if position != target_position
+        ]
+
+        pd.testing.assert_frame_equal(
+            cleaned.iloc[:, other_positions],
+            df.iloc[:, other_positions],
+            check_exact=True,
+            check_dtype=True,
+        )
+
+    metadata = {
+        "operation": "handle_infinity",
+        "column": validated.column,
+        "strategy": strategy,
+        "rows_before": len(df),
+        "rows_after": len(cleaned),
+        "positive_infinity_count": positive_count,
+        "negative_infinity_count": negative_count,
+        "infinity_before": infinity_before,
+        "infinity_after": infinity_after,
+        "values_replaced": values_replaced,
+        "rows_removed": rows_removed,
+        "missing_before": int(missing.sum()),
+        "missing_after": int(actual_missing.sum()),
+        "dtype_before": str(original.dtype),
+        "dtype_after": str(actual.dtype),
+        "status": (
+            "completed"
+            if infinity_before > 0
+            else "no_change"
+        ),
+    }
+
+    return cleaned, metadata

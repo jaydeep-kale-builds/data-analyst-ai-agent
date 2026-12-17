@@ -47,6 +47,10 @@ from app.schemas.cleaning_metadata import (
     DropMissingMetadata,
     NumericConversionMetadata,
     DatetimeConversionMetadata,
+    DropColumnsMetadata,
+    CleanTextMetadata,
+    ReplaceValuesMetadata,
+    HandleInfinityMetadata,
 )
 from app.schemas.audit import DuplicateRemovalAudit
 
@@ -125,6 +129,10 @@ class CleaningOperationAudit(CleaningExecutionSchema):
                 DuplicateRemovalAudit,
                 FillMissingMetadata,
                 DropMissingMetadata,
+                DropColumnsMetadata,
+                CleanTextMetadata,
+                ReplaceValuesMetadata,
+                HandleInfinityMetadata,
             ),
         ):
             if metadata.rows_before != self.rows_before:
@@ -135,6 +143,30 @@ class CleaningOperationAudit(CleaningExecutionSchema):
             if metadata.rows_after != self.rows_after:
                 raise ValueError(
                     "Metadata output row count mismatch."
+                )
+
+        if isinstance(metadata, DropColumnsMetadata):
+
+            if metadata.columns_before != self.columns_before:
+                raise ValueError(
+                    "Metadata input column count mismatch."
+                )
+
+            if metadata.columns_after != self.columns_after:
+                raise ValueError(
+                    "Metadata output column count mismatch."
+                )
+
+            if metadata.columns_removed != self.columns_removed:
+                raise ValueError(
+                    "Metadata removed column count mismatch."
+                )
+
+        if isinstance(metadata, HandleInfinityMetadata):
+
+            if metadata.rows_removed != self.rows_removed:
+                raise ValueError(
+                    "Metadata removed row count mismatch."
                 )
 
         if isinstance(

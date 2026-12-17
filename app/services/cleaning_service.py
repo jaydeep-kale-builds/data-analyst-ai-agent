@@ -15,6 +15,10 @@ from app.schemas.cleaning import (
     DropMissingOperation,
     ConvertNumericOperation,
     ConvertDatetimeOperation,
+    DropColumnsOperation,
+    CleanTextOperation,
+    ReplaceValuesOperation,
+    HandleInfinityOperation,
     CleaningPlan,
 )
 
@@ -128,6 +132,10 @@ def validate_dispatch_operation(operation: object):
         DropMissingOperation: "drop_missing",
         ConvertNumericOperation: "convert_numeric",
         ConvertDatetimeOperation: "convert_datetime",
+        DropColumnsOperation: "drop_columns",
+        CleanTextOperation: "clean_text",
+        ReplaceValuesOperation: "replace_values",
+        HandleInfinityOperation: "handle_infinity",
     }
 
     operation_type = type(operation)
@@ -212,6 +220,30 @@ def _dispatch_cleaning_engine(
 
     if operation_type is ConvertDatetimeOperation:
         return _adapt_datetime_conversion(
+            df,
+            operation,
+        )
+
+    if operation_type is DropColumnsOperation:
+        return cleaning_engines.drop_columns(
+            df,
+            operation,
+        )
+
+    if operation_type is CleanTextOperation:
+        return cleaning_engines.clean_text(
+            df,
+            operation,
+        )
+
+    if operation_type is ReplaceValuesOperation:
+        return cleaning_engines.replace_values(
+            df,
+            operation,
+        )
+
+    if operation_type is HandleInfinityOperation:
+        return cleaning_engines.handle_infinity(
             df,
             operation,
         )

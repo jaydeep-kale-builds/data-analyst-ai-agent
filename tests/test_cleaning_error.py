@@ -15,6 +15,12 @@ from app.schemas.cleaning_error import CleaningErrorDetail
 from app.services import cleaning_service as service
 
 
+class UnsupportedDropColumnsOperation(DropColumnsOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
 @pytest.fixture
 def source():
     return pd.DataFrame(
@@ -212,7 +218,7 @@ class TestErrorClassification:
         )
 
     def test_unsupported_operation(self, source):
-        operation = DropColumnsOperation(
+        operation = UnsupportedDropColumnsOperation(
             columns=("Region",)
         )
 
@@ -365,7 +371,7 @@ class TestExecutionErrorPropagation:
         unsupported,
     ):
         if unsupported:
-            invalid = DropColumnsOperation(
+            invalid = UnsupportedDropColumnsOperation(
                 columns=("Region",)
             )
             code = "UNSUPPORTED_OPERATION"

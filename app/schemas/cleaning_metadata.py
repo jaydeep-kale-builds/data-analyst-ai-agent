@@ -423,12 +423,364 @@ class DatetimeConversionMetadata(ConversionMetadataBase):
         return self
 
 
+class DropColumnsMetadata(CleaningMetadataSchema):
+    """Verified explicit column-removal summary."""
+
+    operation: Literal["drop_columns"] = "drop_columns"
+
+    columns: Annotated[
+        tuple[NonEmptyText, ...],
+        Field(min_length=1),
+    ]
+
+    rows_before: PositiveCount
+    rows_after: PositiveCount
+
+    columns_before: PositiveCount
+    columns_after: PositiveCount
+    columns_removed: PositiveCount
+
+    removal_percentage: Percentage
+
+    status: Literal["completed"]
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> Self:
+
+        if len(set(self.columns)) != len(self.columns):
+            raise ValueError(
+                "Removed column names must be unique."
+            )
+
+        if self.rows_before != self.rows_after:
+            raise ValueError(
+                "Column removal must preserve rows."
+            )
+
+        if self.columns_after >= self.columns_before:
+            raise ValueError(
+                "Column removal must reduce column count."
+            )
+
+        if self.columns_removed != (
+            self.columns_before - self.columns_after
+        ):
+            raise ValueError(
+                "Removed column count mismatch."
+            )
+
+        if self.columns_removed != len(self.columns):
+            raise ValueError(
+                "Removed column names count mismatch."
+            )
+
+        expected_percentage = (
+            self.columns_removed
+            / self.columns_before
+            * 100.0
+        )
+
+        if not isclose(
+            self.removal_percentage,
+            expected_percentage,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        ):
+            raise ValueError(
+                "Column removal percentage mismatch."
+            )
+
+        return self
+
+
+class CleanTextMetadata(CleaningMetadataSchema):
+    """Verified text transformation summary."""
+
+    operation: Literal["clean_text"] = "clean_text"
+
+    column: NonEmptyText
+
+    strip_whitespace: bool
+    collapse_whitespace: bool
+
+    case: Literal[
+        "preserve",
+        "lower",
+        "upper",
+        "title",
+    ]
+
+    rows_before: PositiveCount
+    rows_after: PositiveCount
+
+    missing_before: Count
+    missing_after: Count
+
+    values_changed: Count
+
+    dtype_before: NonEmptyText
+    dtype_after: NonEmptyText
+
+    status: OperationStatus
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> Self:
+
+        if (
+            not self.strip_whitespace
+            and not self.collapse_whitespace
+            and self.case == "preserve"
+        ):
+            raise ValueError(
+                "At least one text transformation is required."
+            )
+
+        if self.rows_before != self.rows_after:
+            raise ValueError(
+                "Text cleaning must preserve rows."
+            )
+
+        if self.missing_before > self.rows_before:
+            raise ValueError(
+                "Original missing count exceeds row count."
+            )
+
+        if self.missing_after != self.missing_before:
+            raise ValueError(
+                "Text cleaning must preserve missing count."
+            )
+
+        if self.values_changed > (
+            self.rows_before - self.missing_before
+        ):
+            raise ValueError(
+                "Changed count exceeds non-missing values."
+            )
+
+        if self.dtype_before != self.dtype_after:
+            raise ValueError(
+                "Text cleaning must preserve dtype."
+            )
+
+        expected_status = (
+            "completed"
+            if self.values_changed > 0
+            else "no_change"
+        )
+
+        if self.status != expected_status:
+            raise ValueError(
+                "Text cleaning status mismatch."
+            )
+
+        return self
+
+
+class ReplaceValuesMetadata(CleaningMetadataSchema):
+    """Verified replacement summary without raw values."""
+
+    operation: Literal["replace_values"] = "replace_values"
+
+    column: NonEmptyText
+
+    rows_before: PositiveCount
+    rows_after: PositiveCount
+
+    missing_before: Count
+    missing_after: Count
+
+    values_replaced: Count
+    replacement_with_missing: bool
+
+    dtype_before: NonEmptyText
+    dtype_after: NonEmptyText
+
+    status: OperationStatus
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> Self:
+
+        if self.rows_before != self.rows_after:
+            raise ValueError(
+                "Value replacement must preserve rows."
+            )
+
+        if self.missing_before > self.rows_before:
+            raise ValueError(
+                "Original missing count exceeds row count."
+            )
+
+        if self.values_replaced > (
+            self.rows_before - self.missing_before
+        ):
+            raise ValueError(
+                "Replacement count exceeds non-missing values."
+            )
+
+        expected_missing = self.missing_before
+
+        if self.replacement_with_missing:
+
+            expected_missing += self.values_replaced
+
+        if self.missing_after != expected_missing:
+            raise ValueError(
+                "Replacement missing count mismatch."
+            )
+
+        if self.dtype_before != self.dtype_after:
+            raise ValueError(
+                "Value replacement must preserve dtype."
+            )
+
+        expected_status = (
+            "completed"
+            if self.values_replaced > 0
+            else "no_change"
+        )
+
+        if self.status != expected_status:
+            raise ValueError(
+                "Value replacement status mismatch."
+            )
+
+        return self
+
+
+class HandleInfinityMetadata(CleaningMetadataSchema):
+    """Verified infinity treatment summary."""
+
+    operation: Literal["handle_infinity"] = "handle_infinity"
+
+    column: NonEmptyText
+
+    strategy: Literal[
+        "replace_with_missing",
+        "replace_with_constant",
+        "drop_rows",
+    ]
+
+    rows_before: PositiveCount
+    rows_after: PositiveCount
+
+    positive_infinity_count: Count
+    negative_infinity_count: Count
+
+    infinity_before: Count
+    infinity_after: Count
+
+    values_replaced: Count
+    rows_removed: Count
+
+    missing_before: Count
+    missing_after: Count
+
+    dtype_before: NonEmptyText
+    dtype_after: NonEmptyText
+
+    status: OperationStatus
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> Self:
+
+        if self.missing_before > self.rows_before:
+            raise ValueError(
+                "Original missing count exceeds row count."
+            )
+
+        if self.infinity_before != (
+            self.positive_infinity_count
+            + self.negative_infinity_count
+        ):
+            raise ValueError(
+                "Infinity category count mismatch."
+            )
+
+        if self.infinity_before > (
+            self.rows_before - self.missing_before
+        ):
+            raise ValueError(
+                "Infinity count exceeds non-missing values."
+            )
+
+        if self.infinity_after != 0:
+            raise ValueError(
+                "Successful infinity treatment must remove all infinity."
+            )
+
+        if self.infinity_before != (
+            self.values_replaced + self.rows_removed
+        ):
+            raise ValueError(
+                "Infinity treatment count mismatch."
+            )
+
+        if self.rows_after != (
+            self.rows_before - self.rows_removed
+        ):
+            raise ValueError(
+                "Infinity treatment row count mismatch."
+            )
+
+        expected_missing = self.missing_before
+
+        if self.strategy == "drop_rows":
+
+            if self.values_replaced != 0:
+                raise ValueError(
+                    "Infinity row removal cannot replace values."
+                )
+
+        else:
+
+            if self.rows_removed != 0:
+                raise ValueError(
+                    "Infinity replacement must preserve rows."
+                )
+
+            if self.strategy == "replace_with_missing":
+
+                expected_missing += self.values_replaced
+
+        if self.missing_after != expected_missing:
+            raise ValueError(
+                "Infinity treatment missing count mismatch."
+            )
+
+        if self.missing_after > self.rows_after:
+            raise ValueError(
+                "Final missing count exceeds remaining rows."
+            )
+
+        if self.dtype_before != self.dtype_after:
+            raise ValueError(
+                "Infinity treatment must preserve dtype."
+            )
+
+        expected_status = (
+            "completed"
+            if self.infinity_before > 0
+            else "no_change"
+        )
+
+        if self.status != expected_status:
+            raise ValueError(
+                "Infinity treatment status mismatch."
+            )
+
+        return self
+
+
 CleaningOperationMetadata = Annotated[
     NormalizeColumnsMetadata
     | DuplicateRemovalAudit
     | FillMissingMetadata
     | DropMissingMetadata
     | NumericConversionMetadata
-    | DatetimeConversionMetadata,
+    | DatetimeConversionMetadata
+    | DropColumnsMetadata
+    | CleanTextMetadata
+    | ReplaceValuesMetadata
+    | HandleInfinityMetadata,
     Field(discriminator="operation"),
 ]

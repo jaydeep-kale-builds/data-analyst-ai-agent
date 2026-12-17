@@ -21,6 +21,30 @@ from app.schemas.cleaning import (
 from app.services import cleaning_service as service
 
 
+class UnsupportedDropColumnsOperation(DropColumnsOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
+class UnsupportedCleanTextOperation(CleanTextOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
+class UnsupportedReplaceValuesOperation(ReplaceValuesOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
+class UnsupportedHandleInfinityOperation(HandleInfinityOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
 def make_frame():
     """Create a representative dataset with duplicate index labels."""
 
@@ -183,14 +207,14 @@ class TestDispatcherOperationBoundary:
     @pytest.mark.parametrize(
         "operation",
         [
-            DropColumnsOperation(columns=("Region",)),
-            CleanTextOperation(column="Region"),
-            ReplaceValuesOperation(
+            UnsupportedDropColumnsOperation(columns=("Region",)),
+            UnsupportedCleanTextOperation(column="Region"),
+            UnsupportedReplaceValuesOperation(
                 column="Region",
                 old_value="Mumbai",
                 new_value="Pune",
             ),
-            HandleInfinityOperation(column="Sales Amount"),
+            UnsupportedHandleInfinityOperation(column="Sales Amount"),
         ],
         ids=[
             "drop-columns",

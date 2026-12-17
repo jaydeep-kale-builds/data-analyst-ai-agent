@@ -27,6 +27,30 @@ from app.schemas.cleaning_execution import (
 from app.services import cleaning_service as service
 
 
+class UnsupportedDropColumnsOperation(DropColumnsOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
+class UnsupportedCleanTextOperation(CleanTextOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
+class UnsupportedReplaceValuesOperation(ReplaceValuesOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
+class UnsupportedHandleInfinityOperation(HandleInfinityOperation):
+    """Operation subclass outside the exact-type allowlist."""
+
+    pass
+
+
 # -------------------------------------------------
 # Shared fixtures
 # -------------------------------------------------
@@ -244,18 +268,18 @@ class TestCleaningPlanValidation:
     @pytest.mark.parametrize(
         "operation",
         [
-            DropColumnsOperation(
+            UnsupportedDropColumnsOperation(
                 columns=("region",),
             ),
-            CleanTextOperation(
+            UnsupportedCleanTextOperation(
                 column="region",
             ),
-            ReplaceValuesOperation(
+            UnsupportedReplaceValuesOperation(
                 column="region",
                 old_value="Mumbai",
                 new_value="Pune",
             ),
-            HandleInfinityOperation(
+            UnsupportedHandleInfinityOperation(
                 column="sales_amount",
             ),
         ],
@@ -548,7 +572,7 @@ class TestSequentialExecution:
             expected,
         )
 
-    def test_all_supported_operations(
+    def test_original_six_operations(
         self,
         source_frame,
         cleaning_plan,
@@ -741,7 +765,7 @@ class TestSequentialPreflight:
             candidate = CleaningPlan(
                 operations=(
                     *cleaning_plan.operations,
-                    DropColumnsOperation(
+                    UnsupportedDropColumnsOperation(
                         columns=("region",),
                     ),
                 ),
