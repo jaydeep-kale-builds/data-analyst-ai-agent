@@ -14,11 +14,11 @@ def launch_sample():
     return app
 
 
-def test_public_demo_disables_uploads(monkeypatch):
+def test_public_demo_enables_uploads(monkeypatch):
     monkeypatch.delenv("PUBLIC_DEMO_MODE", raising=False)
     app = launch_sample()
-    assert not any(
-        button.label == "Load upload"
+    assert any(
+        button.label == "Load upload" and button.disabled
         for button in app.button
     )
     assert any(

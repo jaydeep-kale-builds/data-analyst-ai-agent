@@ -5,15 +5,19 @@ from zipfile import ZipFile, BadZipFile
 from app.services.dataset_session import DatasetSession
 
 MAX_UPLOAD = 20 * 1024**2
+MAX_PUBLIC_UPLOAD = 5 * 1024**2
 SAMPLE = Path(__file__).resolve().parents[2] / "data/samples/sample_sales.csv"
 
 
-def load_upload(name, payload):
+def load_upload(name, payload, *, public_demo=False):
+    if type(public_demo) is not bool:
+        raise ValueError("Invalid upload mode.")
+    limit = MAX_PUBLIC_UPLOAD if public_demo else MAX_UPLOAD
     suffix = Path(name).suffix.lower()
     if suffix not in {".csv", ".xlsx"}:
         raise ValueError("Only CSV and XLSX files are supported.")
-    if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_UPLOAD:
-        raise ValueError("Upload must contain 1 byte to 20 MiB.")
+    if not isinstance(payload, bytes) or not 0 < len(payload) <= limit:
+        raise ValueError(f"Upload must contain 1 byte to {limit // 1024**2} MiB.")
     with TemporaryDirectory() as directory:
         path = Path(directory) / ("upload" + suffix)
         path.write_bytes(payload)
@@ -21,7 +25,7 @@ def load_upload(name, payload):
             try:
                 with ZipFile(path) as archive:
                     entries = archive.infolist()
-                    if len(entries) > 10000 or sum(e.file_size for e in entries) > 100 * 1024**2:
+                    if len(entries) > 10000 or sum(e.file_size for e in entries) > (25 if public_demo else 100) * 1024**2:
                         raise ValueError("Excel archive exceeds expansion limits.")
             except BadZipFile as exc:
                 raise ValueError("Invalid Excel archive.") from exc

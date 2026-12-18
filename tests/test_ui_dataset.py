@@ -55,3 +55,74 @@ def test_sample_rerun_remove():
     next(b for b in app.button if b.label == "Remove dataset").click().run(timeout=30)
     assert not app.exception and session.closed
     assert app.sidebar.caption[0].value == "No dataset loaded"
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_public_upload_size_limit(suffix):
+    from app.ui.dataset import MAX_PUBLIC_UPLOAD
+
+    with pytest.raises(ValueError, match="5 MiB"):
+        load_upload(
+            "dataset." + suffix,
+            b"x" * (MAX_PUBLIC_UPLOAD + 1),
+            public_demo=True,
+        )
+
+
+def test_public_csv_upload():
+    session = load_upload(
+        "sales.csv",
+        b"Region,Sales\nWest,10\n",
+        public_demo=True,
+    )
+    try:
+        assert session.snapshot().dataframe.shape == (1, 2)
+    finally:
+        session.close()
+
+
+def test_public_excel_upload():
+    buffer = BytesIO()
+    pd.DataFrame({"Sales": [10]}).to_excel(
+        buffer, index=False, engine="openpyxl"
+    )
+    session = load_upload(
+        "sales.xlsx",
+        buffer.getvalue(),
+        public_demo=True,
+    )
+    try:
+        assert session.snapshot().dataframe.iloc[0, 0] == 10
+    finally:
+        session.close()
+
+
+def test_invalid_upload_mode():
+    with pytest.raises(ValueError, match="Invalid upload mode"):
+        load_upload("a.csv", b"x", public_demo="false")
+
+
+def test_public_upload_limit_configuration():
+    from app.ui.dataset import MAX_PUBLIC_UPLOAD
+
+    assert MAX_PUBLIC_UPLOAD == 5 * 1024**2
+    assert MAX_UPLOAD == 20 * 1024**2
+
+
+def test_public_excel_expansion_limit():
+    from zipfile import ZipFile, ZIP_DEFLATED
+
+    buffer = BytesIO()
+
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "oversized.xml",
+            b"x" * (25 * 1024**2 + 1),
+        )
+
+    with pytest.raises(ValueError, match="expansion limits"):
+        load_upload(
+            "dataset.xlsx",
+            buffer.getvalue(),
+            public_demo=True,
+        )

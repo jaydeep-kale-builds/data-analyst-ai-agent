@@ -1,4 +1,4 @@
-# Data Analyst AI Agent
+# Analytixora - Data Analyst AI Agent
 
 **Evidence-driven analytics. Controlled data cleaning. Automated business insights.**
 
@@ -8,14 +8,21 @@ The application combines deterministic analytical computation with an optional L
 
 ![Python](https://img.shields.io/badge/Python-3.11-blue)
 ![Streamlit](https://img.shields.io/badge/UI-Streamlit-red)
-![Tests](https://img.shields.io/badge/Tests-8701%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-8708%20passed-brightgreen)
 ![Analytics](https://img.shields.io/badge/Analytics-Evidence%20Driven-blue)
 
 ## Live Demo
 
-Public Streamlit deployment is pending.
+**[Launch Analytixora](https://analytixora.streamlit.app)**
 
-The planned public demo uses a synthetic sample dataset and does not require API credentials. Private dataset uploads and cloud inference are disabled in public demo mode.
+This release supports CSV and Excel uploads up to 5 MiB,
+alongside an included synthetic sales dataset.
+
+Core analytics require no API credentials. Cloud AI
+inference remains disabled in public mode.
+
+Files are processed on the hosted server. Only upload data
+you are authorized to share. Avoid confidential or sensitive data.
 
 ## Business Problem
 
@@ -130,7 +137,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-### Launch the sample-only demo
+### Launch public demo mode locally
 
 ```powershell
 $env:PUBLIC_DEMO_MODE = "1"
@@ -150,11 +157,11 @@ $env:ENABLE_CLOUD_AI = "0"
 python -m streamlit run streamlit_app.py --server.address 127.0.0.1
 ```
 
-Local mode supports CSV and Excel uploads. Core analytical features do not require a paid API.
+Local mode supports CSV and Excel uploads up to 20 MiB. Core analytical features do not require a paid API.
 
 ## Example Workflow
 
-1. Load the included synthetic sample dataset or upload a dataset in local mode.
+1. Load the synthetic sample dataset or upload a CSV or Excel dataset.
 2. Assess data quality.
 3. Select appropriate cleaning policies.
 4. Review the generated cleaning proposal.
@@ -197,9 +204,9 @@ The latest local full regression completed with:
 
 | Metric | Result |
 | --- | ---: |
-| Automated tests passed | 8,701 |
+| Automated tests passed | 8,708 |
 | Failed tests | 0 |
-| Regression execution time | 51.95 seconds |
+| Regression execution time | 50.12 seconds |
 | Python files syntax-validated | 165 |
 | Recorded source fingerprints | 170 |
 
@@ -218,7 +225,7 @@ python -m pytest -q -W error::RuntimeWarning
 
 ## Analytical Acceptance Case Study
 
-A reproducible synthetic retail dataset was used to validate the analytical workflow.
+A synthetic retail dataset was used to validate the analytical workflow.
 
 | Metric | Result |
 | --- | ---: |
@@ -263,20 +270,20 @@ Performance measurements represent one local acceptance run, not a formal scalab
 - Restricted LLM tool execution and validated arguments.
 - CSV formula-injection mitigation.
 - Ignored environment files, private data directories and Streamlit secrets.
-- Sample-only public demo configuration.
+- Public upload limits, Excel expansion limits and privacy warnings.
 
 A pre-publication heuristic scan found no potential credential exposures in 176 current files and 193 reachable historical blobs. This is not a comprehensive security certification.
 
 ## Limitations
 
-- The public demo intentionally restricts private uploads and cloud inference.
+- Public uploads are limited to 5 MiB; cloud inference remains disabled.
 - Duplicate removal can require complete comparison keys and sequential approvals.
 - Unresolved duplicate transactions may affect financial totals.
 - Missing values are not automatically imputed by the acceptance workflow.
 - Business insights are descriptive and do not establish causation.
 - LLM-generated conclusions require independent human review.
 - Live OpenAI inference remains unverified.
-- Linux hosting compatibility and public deployment verification are pending.
+- The original public release passed browser acceptance. The upload-enabled release requires renewed cloud acceptance.
 - The project is a portfolio application, not a certified enterprise analytics service.
 
 ## Future Scope
