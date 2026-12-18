@@ -1,404 +1,296 @@
 # Data Analyst AI Agent
 
-An intelligent, agent-powered data analytics platform designed to automate routine data analyst responsibilities and generate accurate, transparent and evidence-backed business insights.
+**Evidence-driven analytics. Controlled data cleaning. Automated business insights.**
 
-## Project Vision
+An end-to-end analytical platform designed to automate repetitive data analyst workflows, from dataset ingestion and quality assessment to exploratory analysis, visualization, business insights and report generation.
 
-Build an autonomous analytical assistant capable of understanding datasets, performing analytical operations, generating visualizations and delivering actionable business insights through natural language interaction.
+The application combines deterministic analytical computation with an optional LLM-powered assistant architecture. Core analytics work without an API key.
 
-## Project Objectives
+![Python](https://img.shields.io/badge/Python-3.11-blue)
+![Streamlit](https://img.shields.io/badge/UI-Streamlit-red)
+![Tests](https://img.shields.io/badge/Tests-8701%20passed-brightgreen)
+![Analytics](https://img.shields.io/badge/Analytics-Evidence%20Driven-blue)
 
-- Automated dataset ingestion and validation
-- Data profiling and quality assessment
-- Intelligent data cleaning and preprocessing
-- Exploratory data analysis (EDA)
-- Statistical and business metric calculations
-- Natural language to SQL conversion
-- Automated data visualization
-- Evidence-backed business insight generation
-- Agentic AI orchestration
-- Retrieval-Augmented Generation (RAG)
-- Automated analytical report generation
-- Numerical verification and evaluation
+## Live Demo
 
-## Technology Stack
+Public Streamlit deployment is pending.
 
-| Technology | Purpose |
-|---|---|
-| Python | Core programming language |
-| Pandas | Data manipulation and analysis |
-| NumPy | Numerical computations |
-| DuckDB | Analytical SQL engine |
-| Plotly | Interactive visualizations |
-| OpenPyXL | Excel file processing |
-| Pydantic | Data validation |
-| Pytest | Automated testing |
-| LangGraph | Agent orchestration (Planned) |
-| FastAPI | Backend API (Planned) |
-| Streamlit | User interface (Planned) |
-| LLM APIs | Natural language reasoning (Planned) |
+The planned public demo uses a synthetic sample dataset and does not require API credentials. Private dataset uploads and cloud inference are disabled in public demo mode.
 
-## Project Architecture
+## Business Problem
 
-The application follows a modular architecture that separates data ingestion, profiling, cleaning, statistical analysis, visualization, validation and AI orchestration.
+Data analysts frequently spend considerable time performing repetitive tasks such as:
 
-## Engineering Principles
+- Loading and validating datasets.
+- Identifying missing values and duplicate records.
+- Preparing and cleaning data.
+- Computing descriptive statistics and aggregations.
+- Creating visualizations.
+- Identifying business trends and performance gaps.
+- Preparing reports for stakeholders.
 
-- Accuracy before autonomy
-- Deterministic numerical calculations
-- Modular and maintainable code
-- Evidence-backed analytical insights
-- Secure handling of business data
-- Reproducible analytical workflows
-- Automated testing and validation
-- Human oversight for critical decisions
+This project brings these workflows together in a modular analytical workspace while preserving data integrity, user approval and traceable analytical evidence.
 
-## Development Roadmap
+## Key Features
 
-- [x] Python environment setup
-- [x] Dependency installation
-- [x] Git repository initialization
-- [x] Project directory structure
-- [ ] Data ingestion engine
-- [ ] Data profiling engine
-- [ ] Data cleaning engine
-- [ ] Exploratory data analysis engine
-- [ ] Visualization engine
-- [ ] SQL analytics engine
-- [ ] LLM integration
-- [ ] Agentic AI orchestration
-- [ ] Validation and evaluation
-- [ ] RAG integration
-- [ ] Backend API
-- [ ] User interface
-- [ ] Production deployment
+| Capability | Description |
+| --- | --- |
+| Data ingestion | CSV and Excel loading with file and dataset validation |
+| Data quality | Missing values, duplicate detection, structural checks and profiling |
+| Controlled cleaning | Policy-driven proposals, explicit approval and execution auditing |
+| Statistical analysis | Numerical and categorical summaries, IQR outliers and Pearson correlation |
+| Exploratory analysis | Automated profiling, aggregations and chart recommendations |
+| Visualization | Interactive Plotly chart artifacts |
+| Business insights | Evidence-driven findings, implications and recommendations |
+| AI Assistant | Optional LLM orchestration with structured analytical tool calling |
+| Report exports | CSV datasets and structured JSON analytical reports |
+| Dataset lifecycle | Session identity, revision tracking and stale-result protection |
 
-## Installation
-
-Create and activate a Python virtual environment.
-
-Install the project dependencies:
-
-`python -m pip install -r requirements.txt`
-
-## Current Development Status
-
-Version 0.1.1 — Core Analytics Engine
-
-Status: Under development.
-## Version 0.1.1 — Data Ingestion Engine
-
-### Implemented Features
-
-- Centralized logging with automatic file rotation.
-- CSV and XLSX dataset ingestion.
-- File existence, format and size validation.
-- Empty dataset detection.
-- Configurable CSV encoding.
-- Excel worksheet selection.
-- Structured exception handling.
-- Dataset metadata extraction.
-- Command-line application interface.
-- Configurable dataset preview.
-
-### Quality Assurance
-
-- 27 automated ingestion tests passed.
-- 100% test pass rate.
-- 96% ingestion code coverage.
-- Verified numerical accuracy on synthetic datasets.
-- Verified consistency between equivalent CSV and Excel datasets.
-
-### Usage
-
-```bash
-python main.py
-python main.py --file data/samples/sample_sales.csv
-python main.py --preview 3
-python main.py --help
-```
-
-### Upcoming Milestone
-
-Version 0.1.2 — Data Profiling Engine.
-
----
-
-## Version 0.1.2 — Data Profiling Engine
-
-The Data Profiling Engine automatically examines datasets,
-identifies data quality issues, detects semantic column types,
-and generates structured statistical summaries without
-modifying the original dataset.
-
-### Implemented Features
-
-#### Dataset Ingestion
-
-- CSV and Excel file support
-- Configurable file size validation
-- Character encoding support
-- Excel worksheet selection
-- Dataset metadata extraction
-- Controlled exception handling
-
-#### Data Profiling
-
-- Dataset dimensions and memory usage
-- Missing value detection
-- Data completeness analysis
-- Duplicate row detection
-- Column cardinality analysis
-- Constant column detection
-- All-missing column detection
-- Physical data type identification
-- Heuristic semantic data type detection
-
-#### Supported Semantic Types
-
-- Numerical
-- Categorical
-- Identifier
-- Datetime
-- Boolean
-- Text
-- Unknown
-- Unsupported
-
-#### Numerical Statistics
-
-- Count
-- Sum
-- Mean
-- Median
-- Standard deviation
-- Minimum and maximum
-- Range
-- First quartile (Q1)
-- Third quartile (Q3)
-- Interquartile range (IQR)
-- Non-finite value detection
-
-#### Numerical Reliability
-
-- Missing value handling
-- Positive and negative infinity handling
-- Exact integer summation
-- Floating-point overflow protection
-- Nullable Pandas data type support
-- Strict JSON serialization
-- Original dataset preservation
-
-#### Data Quality Warnings
-
-- Duplicate records
-- Missing values
-- High missing-value percentages
-- Constant columns
-- Entirely missing columns
-- Non-finite numerical values
-
-#### Report Export
-
-- Human-readable dataset profiles
-- Structured JSON reports
-- UTF-8 and Unicode support
-- Automatic output directory creation
-- Atomic report publication
-- Existing report overwrite protection
-- Temporary file cleanup
-- Concurrent publication protection
-- Controlled filesystem failure handling
-
-#### Centralized Logging
-
-- Configurable logging levels
-- Shared logging handlers
-- Rotating log files
-- Thread-safe handler initialization
-- Duplicate handler prevention
-- Separation of application logs and JSON output
-
----
-
-## Command-Line Usage
-
-Run the application:
-
-```bash
-python main.py
-```
-
-Display the application version:
-
-```bash
-python main.py --version
-```
-
-Load a custom dataset:
-
-```bash
-python main.py --file data/samples/sample_sales.csv
-```
-
-Generate a dataset profile:
-
-```bash
-python main.py --profile
-```
-
-Profile a dataset containing data quality issues:
-
-```bash
-python main.py --file data/samples/dirty_sales.csv --profile
-```
-
-Generate structured JSON output:
-
-```bash
-python main.py --profile-json
-```
-
-Export a JSON profile:
-
-```bash
-python main.py --profile --export-profile reports/profile.json
-```
-
-Disable the dataset preview:
-
-```bash
-python main.py --profile --preview 0
-```
-
-Display all available options:
-
-```bash
-python main.py --help
-```
-
----
-
-## Automated Testing
-
-The project uses Pytest for unit testing, integration testing,
-regression testing, concurrency testing, and fault injection.
-
-| Test Module | Tests Passed |
-|---|---:|
-| Data Ingestion | 27 |
-| Data Profiling | 93 |
-| Centralized Logging | 23 |
-| CLI Integration | 43 |
-| Atomic Report Publication | 14 |
-| Total | 200 |
-
-### Code Coverage
-
-| Module | Coverage |
-|---|---:|
-| Data Ingestion | 96% |
-| Data Profiling | 99% |
-| Centralized Logging | 100% |
-| CLI Integration | 97% |
-| Combined Coverage | 98% |
-
-These results represent the verified Version 0.1.2 test run
-on Windows using Python 3.11.9.
-
-### Run All Tests
-
-```bash
-python -m pytest -v
-```
-
-### Strict Runtime Warning Verification
-
-```bash
-python -m pytest -W error::RuntimeWarning -v
-```
-
-### Generate Code Coverage
-
-```bash
-python -m pytest --cov=main --cov=app.tools.ingestion --cov=app.tools.profiling --cov=app.utils.logger --cov-report=term-missing --cov-report=html --cov-branch
-```
-
-The HTML coverage report is generated in the `htmlcov/` directory.
-
----
-
-## Current Analytics Workflow
+## System Architecture
 
 ```mermaid
 flowchart TD
-    A[CSV or Excel Dataset] --> B[File Validation]
-    B --> C[Data Ingestion Engine]
-    C --> D[Pandas DataFrame]
-    D --> E[Data Profiling Engine]
-    E --> F[Semantic Type Detection]
-    E --> G[Statistical Analysis]
-    E --> H[Data Quality Analysis]
-    F --> I[Structured Dataset Profile]
-    G --> I
-    H --> I
-    I --> J[CLI Output]
-    I --> K[JSON Serialization]
-    K --> L[Atomic Report Publication]
+    A[CSV / Excel / Synthetic Sample] --> B[Ingestion and Validation]
+    B --> C[Dataset Session]
+    C --> D[Data Quality Assessment]
+    D --> E[Cleaning Proposal]
+    E --> F[Explicit Approval]
+    F --> G[Cleaning Execution and Audit]
+    G --> C
+    C --> H[Analytical Engine]
+    H --> I[Statistics and EDA]
+    H --> J[Plotly Visualization]
+    H --> K[Business Insights]
+    C --> L[Optional LLM Orchestrator]
+    L --> M[Validated Tool Registry]
+    M --> H
+    I --> N[Streamlit Workspace]
+    J --> N
+    K --> N
+    L --> N
+    N --> O[CSV and JSON Exports]
 ```
 
----
+The analytical engine performs deterministic computation. The optional AI assistant accesses analytical capabilities through a restricted tool registry rather than executing arbitrary model-generated code.
 
-## Engineering Principles
+## Technology Stack
 
-- Preserve original datasets.
-- Prefer deterministic numerical computation.
-- Validate inputs before processing.
-- Avoid silent data modification.
-- Handle failures explicitly.
-- Maintain structured application logs.
-- Prevent unintended report overwrites.
-- Verify functionality using automated tests.
-- Separate analytical computation from future LLM reasoning.
+| Layer | Technologies |
+| --- | --- |
+| Programming | Python 3.11 |
+| Data processing | Pandas, NumPy |
+| Analytical database | DuckDB |
+| Visualization | Plotly |
+| User interface | Streamlit |
+| Schema validation | Pydantic |
+| Excel ingestion | OpenPyXL |
+| LLM integration | OpenAI-compatible Chat Completions workflow using HTTPX and the configured OpenAI endpoint |
+| Testing | Pytest |
+| Version control | Git |
 
----
+## Repository Structure
 
-## Current Limitations
+```text
+data-analyst-ai-agent/
+|-- app/
+|   |-- schemas/
+|   |-- services/
+|   |-- tools/
+|   |-- ui/
+|   `-- utils/
+|-- data/
+|   `-- samples/
+|-- tests/
+|-- docs/
+|-- .streamlit/
+|-- .env.example
+|-- .gitignore
+|-- requirements.txt
+|-- requirements-dev.txt
+|-- requirements-ui.txt
+|-- streamlit_app.py
+`-- README.md
+```
 
-- CSV and XLSX ingestion only.
-- Datasets are processed in memory.
-- Semantic type detection is heuristic-based.
-- Extreme floating-point values may produce unavailable
-  statistical results.
-- Atomic report publication requires filesystem hard-link support.
-- Logging reliability is designed for single-process,
-  multithreaded execution.
-- Unexpected process termination may leave temporary files.
-- Data cleaning, SQL analytics, LLM integration, and agentic
-  orchestration are planned for future versions.
+## Getting Started
 
----
+### Prerequisites
 
-## Next Development Milestone
+- Python 3.11
+- Git
+- A virtual environment
 
-### Version 0.1.3 — Data Cleaning Engine
+### Local installation (Windows PowerShell)
 
-Planned capabilities:
+Clone or download the repository, then open a terminal in its root directory.
 
-- Cleaning strategy generation
-- Missing value treatment
-- Duplicate record handling
-- Column name normalization
-- Data type correction
-- Text standardization
-- Outlier detection
-- Controlled cleaning operations
-- Before-and-after data quality comparison
-- Cleaning audit trail
-- Original dataset preservation
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
 
----
+### Launch the sample-only demo
+
+```powershell
+$env:PUBLIC_DEMO_MODE = "1"
+$env:ENABLE_CLOUD_AI = "0"
+
+python -m streamlit run streamlit_app.py --server.address 127.0.0.1
+```
+
+Open `http://127.0.0.1:8501`.
+
+### Launch the local analytics workspace
+
+```powershell
+$env:PUBLIC_DEMO_MODE = "0"
+$env:ENABLE_CLOUD_AI = "0"
+
+python -m streamlit run streamlit_app.py --server.address 127.0.0.1
+```
+
+Local mode supports CSV and Excel uploads. Core analytical features do not require a paid API.
+
+## Example Workflow
+
+1. Load the included synthetic sample dataset or upload a dataset in local mode.
+2. Assess data quality.
+3. Select appropriate cleaning policies.
+4. Review the generated cleaning proposal.
+5. Explicitly approve the proposed operations.
+6. Run exploratory analysis.
+7. Select grouping and measure columns where appropriate.
+8. Explore visualizations and evidence-driven business insights.
+9. Download the current dataset and analytical reports.
+
+Cleaning changes are revision-tracked. Analytical results are associated with their dataset session and revision.
+
+## Optional AI Assistant
+
+The project includes an optional LLM integration with:
+
+- Structured tool definitions and argument validation.
+- Restricted analytical tool execution.
+- Explicit external-disclosure consent.
+- Request and response size limits.
+- Tool-call and execution-round budgets.
+- Evidence retention and dataset revision checks.
+- Sanitized provider error handling.
+
+Live inference is disabled in the public demo.
+
+For a separately configured local environment, the assistant requires:
+
+- `PUBLIC_DEMO_MODE=0`
+- `ENABLE_CLOUD_AI=1`
+- `OPENAI_API_KEY` supplied securely through the process environment
+- `LLM_MODEL` supplied through the process environment
+
+Never commit API keys or secret configuration files.
+
+Provider integration and orchestration have been exercised with automated tests and simulated provider responses. Successful live OpenAI inference has not yet been verified.
+
+## Testing and Verification
+
+The latest local full regression completed with:
+
+| Metric | Result |
+| --- | ---: |
+| Automated tests passed | 8,701 |
+| Failed tests | 0 |
+| Regression execution time | 51.95 seconds |
+| Python files syntax-validated | 165 |
+| Recorded source fingerprints | 170 |
+
+The suite covers analytical contracts, validation, cleaning safety, numerical edge cases, dataset lifecycle, provider orchestration and Streamlit behavior.
+
+### Run the tests
+
+```powershell
+python -m pip install -r requirements-dev.txt
+
+$env:PUBLIC_DEMO_MODE = "0"
+$env:ENABLE_CLOUD_AI = "0"
+
+python -m pytest -q -W error::RuntimeWarning
+```
+
+## Analytical Acceptance Case Study
+
+A reproducible synthetic retail dataset was used to validate the analytical workflow.
+
+| Metric | Result |
+| --- | ---: |
+| Initial records | 5,050 |
+| Attributes | 14 |
+| Injected duplicate excess rows | 50 |
+| Original missing cells | 101 |
+| Whitespace inconsistencies | 40 |
+| Final complete-key fixture records | 5,000 |
+| Available chart artifacts | 6 |
+| Acceptance execution time | 11.482 seconds |
+| Net process RSS increase | 26.44 MiB |
+
+The original dataset verified missing-value preservation and conservative duplicate-removal restrictions.
+
+A separate complete-key fixture was prepared by explicitly labeling missing payment methods as Unknown. Sequential cleaning approvals then removed all 50 duplicate excess rows. This fixture preparation was not automatic application imputation.
+
+### Financial reconciliation
+
+| Metric | Verified result |
+| --- | ---: |
+| Total sales | 45,574,179.45 |
+| Total cost | 32,993,953.59 |
+| Total profit | 12,580,225.86 |
+| Duplicate-related sales overstatement removed | 484,034.08 |
+| Highest-performing region | West |
+| West revenue contribution | 57.59% |
+
+Financial totals, regional aggregation and CSV round-trip results were reconciled against independent Pandas references.
+
+These are synthetic business figures, not actual company financial data.
+
+Performance measurements represent one local acceptance run, not a formal scalability or peak-memory benchmark.
+
+## Data Safety and Engineering Safeguards
+
+- Explicit approval before executing cleaning proposals.
+- Dataset and proposal fingerprint validation.
+- Conservative duplicate removal when comparison evidence is incomplete.
+- Separate approvals when transformations may affect duplicate equality.
+- Session identity and revision tracking.
+- Restricted LLM tool execution and validated arguments.
+- CSV formula-injection mitigation.
+- Ignored environment files, private data directories and Streamlit secrets.
+- Sample-only public demo configuration.
+
+A pre-publication heuristic scan found no potential credential exposures in 176 current files and 193 reachable historical blobs. This is not a comprehensive security certification.
+
+## Limitations
+
+- The public demo intentionally restricts private uploads and cloud inference.
+- Duplicate removal can require complete comparison keys and sequential approvals.
+- Unresolved duplicate transactions may affect financial totals.
+- Missing values are not automatically imputed by the acceptance workflow.
+- Business insights are descriptive and do not establish causation.
+- LLM-generated conclusions require independent human review.
+- Live OpenAI inference remains unverified.
+- Linux hosting compatibility and public deployment verification are pending.
+- The project is a portfolio application, not a certified enterprise analytics service.
+
+## Future Scope
+
+- Expanded time-series analysis and forecasting.
+- Additional database connectors.
+- Enhanced interactive reporting.
+- Live LLM acceptance and answer-evidence evaluation.
+- Larger-scale performance and concurrency testing.
 
 ## Author
 
-Jaydeep Kale
+**Jaydeep Kale**
+
+Computer Science Engineering graduate, University of Mumbai.
+
+Focused on Data Analytics, Artificial Intelligence and building reliable software systems that solve practical business problems.

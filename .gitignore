@@ -45,3 +45,6 @@ reports/
 .DS_Store
 Thumbs.db
 coverage.json
+
+# Streamlit credentials
+.streamlit/secrets.toml

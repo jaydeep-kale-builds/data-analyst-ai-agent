@@ -61,3 +61,14 @@ def test_assistant_failure(monkeypatch):
     app = ask(start(), True)
     assert not app.exception and app.error and "assistant_result" not in app.session_state
     assert all("private diagnostic" not in e.value for e in app.error)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def enable_test_cloud_mode(monkeypatch):
+    monkeypatch.setenv("PUBLIC_DEMO_MODE", "0")
+    monkeypatch.setenv("ENABLE_CLOUD_AI", "1")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-placeholder")
+    monkeypatch.setenv("LLM_MODEL", "test-model")

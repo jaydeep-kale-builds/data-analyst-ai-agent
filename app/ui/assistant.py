@@ -1,4 +1,5 @@
 import json
+import os
 import streamlit as st
 from app.services.analysis_orchestrator import analyze_session
 from app.services.llm_config import load_llm_config
@@ -16,6 +17,30 @@ def render_assistant(session):
     if result is not None and result[0] != identity:
         state.pop("assistant_result", None)
     st.subheader("AI analyst")
+    cloud_enabled = (
+        os.environ.get("PUBLIC_DEMO_MODE", "1") == "0"
+        and os.environ.get("ENABLE_CLOUD_AI", "0") == "1"
+        and bool(os.environ.get("OPENAI_API_KEY", "").strip())
+        and bool(os.environ.get("LLM_MODEL", "").strip())
+    )
+    if not cloud_enabled:
+        state.pop("assistant_result", None)
+        st.info(
+            "The AI assistant is included in the application. "
+            "Live cloud inference is currently disabled. "
+            "All local analytical features remain available."
+        )
+        st.text_area(
+            "Ask a dataset question",
+            disabled=True,
+            key="disabled_ai_question",
+        )
+        st.button(
+            "Ask AI analyst",
+            disabled=True,
+            key="disabled_ai_submit",
+        )
+        return
     st.caption("Questions and analytical tool results, including potentially sensitive values, may be sent to OpenAI. Answers may contain errors.")
     with st.form("assistant_" + session.session_id + "_" + str(session.revision), clear_on_submit=True):
         question = st.text_area("Ask a dataset question", max_chars=8000)
