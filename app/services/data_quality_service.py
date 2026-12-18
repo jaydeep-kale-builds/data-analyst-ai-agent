@@ -808,6 +808,7 @@ def collect_distinct_count(
         pd.arrays.FloatingArray,
         pd.arrays.BooleanArray,
         pd.arrays.StringArray,
+        pd.arrays.ArrowStringArray,
         pd.arrays.Categorical,
         pd.arrays.DatetimeArray,
         pd.arrays.TimedeltaArray,
